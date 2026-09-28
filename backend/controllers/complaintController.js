@@ -190,10 +190,63 @@ const getOfficerComplaints = async (req, res) => {
   }
 };
 
+/**
+ * Verify a complaint (Reported -> Verified) by an authorized municipal officer
+ * Access: Private (Officer only)
+ */
+const verifyComplaint = async (req, res) => {
+  try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({
+        message: 'Not authorized, officer identification missing',
+      });
+    }
+
+    const { id } = req.params;
+
+    // Validate MongoDB ObjectId format
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const complaint = await Complaint.findById(id);
+
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    // Only Reported complaints may be verified
+    if (complaint.status !== 'Reported') {
+      return res.status(409).json({
+        message: 'Complaint cannot be verified in its current status',
+      });
+    }
+
+    complaint.status = 'Verified';
+    complaint.verifiedBy = officerId;
+    complaint.verifiedAt = new Date();
+
+    const updatedComplaint = await complaint.save();
+
+    return res.status(200).json(updatedComplaint);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while verifying the complaint',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
   getComplaintById,
   getOfficerComplaints,
+  verifyComplaint,
 };
+
 
