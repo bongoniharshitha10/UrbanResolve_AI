@@ -167,8 +167,33 @@ const getComplaintById = async (req, res) => {
   }
 };
 
+/**
+ * Retrieve complaint queue for municipal officers
+ * Access: Private (Officer only)
+ */
+const getOfficerComplaints = async (req, res) => {
+  try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({
+        message: 'Not authorized, officer identification missing',
+      });
+    }
+
+    const complaints = await Complaint.find().sort({ createdAt: -1 });
+
+    return res.status(200).json(complaints);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving the complaint queue',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
   getComplaintById,
+  getOfficerComplaints,
 };
+
