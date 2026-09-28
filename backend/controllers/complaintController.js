@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
+const User = require('../models/User');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 
@@ -241,12 +242,89 @@ const verifyComplaint = async (req, res) => {
   }
 };
 
+/**
+ * Assign a verified complaint (Verified -> Assigned) to a field staff member
+ * Access: Private (Officer only)
+ */
+const assignComplaint = async (req, res) => {
+  try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({
+        message: 'Not authorized, officer identification missing',
+      });
+    }
+
+    const { id } = req.params;
+
+    // Validate MongoDB ObjectId format for complaint ID
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const { assignedTo } = req.body || {};
+
+    // Validate assignedTo existence and MongoDB ObjectId format
+    if (!assignedTo || !mongoose.Types.ObjectId.isValid(assignedTo)) {
+      return res.status(400).json({
+        message: 'Invalid field staff ID',
+      });
+    }
+
+    // Look up target field staff user
+    const fieldStaffUser = await User.findById(assignedTo);
+    if (!fieldStaffUser) {
+      return res.status(404).json({
+        message: 'Field staff not found',
+      });
+    }
+
+    // Validate that the target user has role 'field_staff'
+    if (fieldStaffUser.role !== 'field_staff') {
+      return res.status(400).json({
+        message: 'User is not a field staff member',
+      });
+    }
+
+    // Look up the complaint
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    // Only Verified complaints may be assigned
+    if (complaint.status !== 'Verified') {
+      return res.status(409).json({
+        message: 'Complaint cannot be assigned in its current status',
+      });
+    }
+
+    // Update assignment fields
+    complaint.status = 'Assigned';
+    complaint.assignedTo = fieldStaffUser._id;
+    complaint.assignedAt = new Date();
+
+    const updatedComplaint = await complaint.save();
+
+    return res.status(200).json(updatedComplaint);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while assigning the complaint',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
   getComplaintById,
   getOfficerComplaints,
   verifyComplaint,
+  assignComplaint,
 };
 
 
