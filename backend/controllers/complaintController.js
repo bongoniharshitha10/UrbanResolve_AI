@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
@@ -124,7 +125,50 @@ const getMyComplaints = async (req, res) => {
   }
 };
 
+/**
+ * Retrieve a specific complaint by ID for the authenticated citizen
+ * Access: Private (Citizen only)
+ */
+const getComplaintById = async (req, res) => {
+  try {
+    const citizenId = req.user && req.user.userId;
+    if (!citizenId) {
+      return res.status(401).json({
+        message: 'Not authorized, citizen identification missing',
+      });
+    }
+
+    const { id } = req.params;
+
+    // Validate MongoDB ObjectId format
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    // Query ensuring the complaint belongs to the authenticated citizen
+    const complaint = await Complaint.findOne({
+      _id: id,
+      citizen: citizenId,
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    return res.status(200).json(complaint);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving the complaint',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
+  getComplaintById,
 };
