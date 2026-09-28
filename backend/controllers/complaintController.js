@@ -318,6 +318,31 @@ const assignComplaint = async (req, res) => {
   }
 };
 
+/**
+ * Retrieve complaints assigned to the authenticated field staff member
+ * Access: Private (Field Staff only)
+ */
+const getFieldStaffComplaints = async (req, res) => {
+  try {
+    const fieldStaffId = req.user && req.user.userId;
+    if (!fieldStaffId) {
+      return res.status(401).json({
+        message: 'Not authorized, field staff identification missing',
+      });
+    }
+
+    const complaints = await Complaint.find({
+      assignedTo: fieldStaffId,
+    }).sort({ createdAt: -1 });
+
+    return res.status(200).json(complaints);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving the field staff complaint queue',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
@@ -325,6 +350,7 @@ module.exports = {
   getOfficerComplaints,
   verifyComplaint,
   assignComplaint,
+  getFieldStaffComplaints,
 };
 
 
