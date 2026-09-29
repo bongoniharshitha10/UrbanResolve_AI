@@ -343,6 +343,60 @@ const getFieldStaffComplaints = async (req, res) => {
   }
 };
 
+/**
+ * Start work on an assigned complaint (Assigned -> In Progress) by assigned field staff
+ * Access: Private (Field Staff only)
+ */
+const startComplaint = async (req, res) => {
+  try {
+    const fieldStaffId = req.user && req.user.userId;
+    if (!fieldStaffId) {
+      return res.status(401).json({
+        message: 'Not authorized, field staff identification missing',
+      });
+    }
+
+    const { id } = req.params;
+
+    // Validate MongoDB ObjectId format before database lookup
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    // Find complaint using BOTH _id and assignedTo to strictly enforce assignment ownership
+    const complaint = await Complaint.findOne({
+      _id: id,
+      assignedTo: fieldStaffId,
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    // Only Assigned complaints may be started
+    if (complaint.status !== 'Assigned') {
+      return res.status(409).json({
+        message: 'Complaint cannot be started in its current status',
+      });
+    }
+
+    // Transition status to In Progress
+    complaint.status = 'In Progress';
+
+    const updatedComplaint = await complaint.save();
+
+    return res.status(200).json(updatedComplaint);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while starting the complaint',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
@@ -351,6 +405,7 @@ module.exports = {
   verifyComplaint,
   assignComplaint,
   getFieldStaffComplaints,
+  startComplaint,
 };
 
 
