@@ -3,6 +3,8 @@ const Complaint = require('../models/Complaint');
 const User = require('../models/User');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
+const DUPLICATE_RADIUS_METERS = 100;
+const ACTIVE_STATUSES = ['Reported', 'Verified', 'Assigned', 'In Progress'];
 
 /**
  * Create a new civic complaint
@@ -77,11 +79,42 @@ const createComplaint = async (req, res) => {
       });
     }
 
+    const trimmedCategory = typeof category === 'string' && category.trim() ? category.trim() : undefined;
+
+    // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS before creating
+    const duplicateQuery = {
+      status: { $in: ACTIVE_STATUSES },
+      location: {
+        $near: {
+          $geometry: {
+            type: 'Point',
+            coordinates: [longitude, latitude],
+          },
+          $maxDistance: DUPLICATE_RADIUS_METERS,
+        },
+      },
+    };
+
+    if (trimmedCategory) {
+      duplicateQuery.category = trimmedCategory;
+    }
+
+    const potentialDuplicates = await Complaint.find(duplicateQuery)
+      .select('_id category status description location createdAt');
+
+    if (potentialDuplicates.length > 0) {
+      return res.status(200).json({
+        isDuplicate: true,
+        message: 'Potential duplicate complaints found',
+        matches: potentialDuplicates,
+      });
+    }
+
     // Create complaint document with strictly server-controlled fields
     const complaint = new Complaint({
       citizen: citizenId,
       description: description.trim(),
-      category: typeof category === 'string' && category.trim() ? category.trim() : undefined,
+      category: trimmedCategory,
       severity: severity || undefined,
       imageUrl: typeof imageUrl === 'string' && imageUrl.trim() ? imageUrl.trim() : undefined,
       location: {
