@@ -10,6 +10,7 @@ const {
   assignComplaint,
   getFieldStaffComplaints,
   startComplaint,
+  resolveComplaint,
 } = require('../controllers/complaintController');
 
 const router = express.Router();
@@ -21,6 +22,7 @@ router.get('/field-staff/queue', protect, authorize('field_staff'), getFieldStaf
 router.post('/:id/verify', protect, authorize('officer'), verifyComplaint);
 router.post('/:id/assign', protect, authorize('officer'), assignComplaint);
 router.post('/:id/start', protect, authorize('field_staff'), startComplaint);
+router.post('/:id/resolve', protect, authorize('field_staff'), resolveComplaint);
 router.get('/:id', protect, authorize('citizen'), getComplaintById);
 
 module.exports = router;
