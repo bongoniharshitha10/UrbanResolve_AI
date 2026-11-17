@@ -28,16 +28,15 @@ const registerUser = async (req, res) => {
       });
     }
 
-    // Validate role if provided, otherwise default to citizen
-    if (role) {
-      if (!ALLOWED_ROLES.includes(role)) {
-        return res.status(400).json({
-          message: `Invalid role. Allowed roles are: ${ALLOWED_ROLES.join(', ')}`,
-        });
-      }
-    } else {
-      role = 'citizen';
+    // Restrict public registration strictly to citizen role
+    if (role && role !== 'citizen') {
+      return res.status(400).json({
+        message: 'Public registration is restricted to citizen accounts only. Privileged accounts must be provisioned administratively.',
+      });
     }
+
+    role = 'citizen';
+
 
     // Check if user already exists
     const existingUser = await User.findOne({ email });

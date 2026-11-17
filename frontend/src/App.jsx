@@ -1,122 +1,128 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import React, { useState, useEffect } from 'react';
+import Navbar from './components/Navbar';
+import CitizenDashboard from './components/CitizenDashboard';
+import OfficerDashboard from './components/OfficerDashboard';
+import FieldStaffDashboard from './components/FieldStaffDashboard';
+import ReportComplaintModal from './components/ReportComplaintModal';
+import AuthModal from './components/AuthModal';
+import AIDetectionDemo from './components/AIDetectionDemo';
+import { getStoredUser, clearAuthSession } from './services/api';
+import './App.css';
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [activeTab, setActiveTab] = useState('citizen');
+  const [user, setUser] = useState(null);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isReportOpen, setIsReportOpen] = useState(false);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+
+  // Restore authenticated session on mount
+  useEffect(() => {
+    const storedUser = getStoredUser();
+    if (storedUser) {
+      setUser(storedUser);
+      if (storedUser.role === 'officer') {
+        setActiveTab('officer');
+      } else if (storedUser.role === 'field_staff') {
+        setActiveTab('field_staff');
+      }
+    }
+  }, []);
+
+  const handleAuthSuccess = (authenticatedUser) => {
+    setUser(authenticatedUser);
+    setIsAuthOpen(false);
+    if (authenticatedUser?.role === 'officer') {
+      setActiveTab('officer');
+    } else if (authenticatedUser?.role === 'field_staff') {
+      setActiveTab('field_staff');
+    } else {
+      setActiveTab('citizen');
+    }
+  };
+
+  const handleLogout = () => {
+    clearAuthSession();
+    setUser(null);
+    if (activeTab === 'officer' || activeTab === 'field_staff') {
+      setActiveTab('citizen');
+    }
+  };
+
+  const handleOpenReport = () => {
+    if (!user) {
+      setIsAuthOpen(true);
+      return;
+    }
+    setIsReportOpen(true);
+  };
+
+  const handleReportSuccess = () => {
+    // Increment trigger to refresh citizen complaints list
+    setRefreshTrigger((prev) => prev + 1);
+  };
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+    <div className="app-layout">
+      {/* Top Navigation */}
+      <Navbar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        user={user}
+        onOpenAuth={() => setIsAuthOpen(true)}
+        onLogout={handleLogout}
+      />
 
-      <div className="ticks"></div>
+      {/* Main Content Area */}
+      <main className="main-content">
+        {activeTab === 'citizen' && (
+          <CitizenDashboard
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+            onOpenReport={handleOpenReport}
+            refreshTrigger={refreshTrigger}
+          />
+        )}
+        {activeTab === 'officer' && (
+          <OfficerDashboard
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
+        {activeTab === 'field_staff' && (
+          <FieldStaffDashboard
+            user={user}
+            onOpenAuth={() => setIsAuthOpen(true)}
+          />
+        )}
+        {activeTab === 'ai-demo' && (
+          <AIDetectionDemo />
+        )}
+      </main>
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+      {/* Modals */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+      <ReportComplaintModal
+        isOpen={isReportOpen}
+        onClose={() => setIsReportOpen(false)}
+        onSuccess={handleReportSuccess}
+      />
+
+      {/* Global Footer */}
+      <footer className="footer">
+        <div className="footer-content">
+          <span>UrbanResolve AI • Municipal Complaint Automation &amp; Vision Intelligence Platform</span>
+          <span className="footer-divider">•</span>
+          <span className="footer-milestone">Complete End-to-End Civic Remediation Workflow</span>
+        </div>
+      </footer>
+    </div>
+  );
 }
 
-export default App
+export default App;

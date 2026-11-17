@@ -507,6 +507,31 @@ const resolveComplaint = async (req, res) => {
   }
 };
 
+/**
+ * Retrieve eligible field staff users for assignment
+ * Access: Private (Officer only)
+ */
+const getFieldStaffList = async (req, res) => {
+  try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({
+        message: 'Not authorized, officer identification missing',
+      });
+    }
+
+    const fieldStaff = await User.find({ role: 'field_staff' })
+      .select('_id name email phone createdAt')
+      .sort({ name: 1 });
+
+    return res.status(200).json(fieldStaff);
+  } catch (error) {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving field staff members',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
@@ -517,6 +542,8 @@ module.exports = {
   getFieldStaffComplaints,
   startComplaint,
   resolveComplaint,
+  getFieldStaffList,
 };
+
 
 
