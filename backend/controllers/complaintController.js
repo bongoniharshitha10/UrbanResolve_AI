@@ -160,15 +160,19 @@ const getMyComplaints = async (req, res) => {
 };
 
 /**
- * Retrieve a specific complaint by ID for the authenticated citizen
- * Access: Private (Citizen only)
+ * Retrieve a specific complaint by ID with role-based access control
+ * - Citizen: Can only retrieve own complaint
+ * - Officer: Can retrieve any complaint
+ * - Field Staff: Can only retrieve complaints assigned to them
+ * - Admin: Access forbidden until admin policy and dashboard are implemented
+ * Access: Private (Citizen, Officer, Field Staff)
  */
 const getComplaintById = async (req, res) => {
   try {
-    const citizenId = req.user && req.user.userId;
-    if (!citizenId) {
+    const user = req.user;
+    if (!user || !user.userId || !user.role) {
       return res.status(401).json({
-        message: 'Not authorized, citizen identification missing',
+        message: 'Not authorized, user profile missing',
       });
     }
 
@@ -181,11 +185,21 @@ const getComplaintById = async (req, res) => {
       });
     }
 
-    // Query ensuring the complaint belongs to the authenticated citizen
-    const complaint = await Complaint.findOne({
-      _id: id,
-      citizen: citizenId,
-    });
+    let query;
+
+    if (user.role === 'citizen') {
+      query = { _id: id, citizen: user.userId };
+    } else if (user.role === 'officer') {
+      query = { _id: id };
+    } else if (user.role === 'field_staff') {
+      query = { _id: id, assignedTo: user.userId };
+    } else {
+      return res.status(403).json({
+        message: 'Access forbidden: insufficient role permissions',
+      });
+    }
+
+    const complaint = await Complaint.findOne(query);
 
     if (!complaint) {
       return res.status(404).json({

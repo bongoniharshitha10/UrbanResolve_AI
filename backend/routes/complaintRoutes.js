@@ -25,7 +25,7 @@ router.post('/:id/verify', protect, authorize('officer'), verifyComplaint);
 router.post('/:id/assign', protect, authorize('officer'), assignComplaint);
 router.post('/:id/start', protect, authorize('field_staff'), startComplaint);
 router.post('/:id/resolve', protect, authorize('field_staff'), resolveComplaint);
-router.get('/:id', protect, authorize('citizen'), getComplaintById);
+router.get('/:id', protect, authorize('citizen', 'officer', 'field_staff'), getComplaintById);
 
 module.exports = router;
 
