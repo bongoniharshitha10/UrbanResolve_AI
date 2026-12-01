@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { getOfficerQueue, verifyComplaint } from '../services/api';
+import { getOfficerQueue, verifyComplaint, startComplaint } from '../services/api';
 import ComplaintLifecycleTracker from './ComplaintLifecycleTracker';
 import AssignStaffModal from './AssignStaffModal';
+import ResolveComplaintModal from './ResolveComplaintModal';
 
 export default function OfficerDashboard({ user, onOpenAuth }) {
   const [queue, setQueue] = useState([]);
@@ -15,9 +16,11 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedId, setExpandedId] = useState(null);
 
-  // Verification & Assignment loading states
+  // Verification, Assignment, Start Work & Resolution states
   const [verifyingId, setVerifyingId] = useState(null);
+  const [startingId, setStartingId] = useState(null);
   const [assigningComplaint, setAssigningComplaint] = useState(null);
+  const [resolvingComplaint, setResolvingComplaint] = useState(null);
 
   const isOfficer = user && user.role === 'officer';
 
@@ -71,11 +74,50 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
     }
   };
 
-  // Handle Assign Success Callback
+  // Handle Assign Success Callback (Verified -> Assigned)
   const handleAssignSuccess = (updatedComplaint) => {
+    const teamLabel = updatedComplaint.assignedTeamName || 'Municipal Field Team';
     setActionFeedback({
       type: 'success',
-      message: `Complaint #${updatedComplaint._id.slice(-6)} assigned to Field Staff. Status updated to Assigned.`,
+      message: `Complaint #${updatedComplaint._id.slice(-6)} assigned to ${teamLabel}. Status updated to Assigned.`,
+    });
+
+    setQueue((prev) =>
+      prev.map((c) => (c._id === updatedComplaint._id ? updatedComplaint : c))
+    );
+  };
+
+  // Handle Start Work Action (Assigned -> In Progress)
+  const handleStartWork = async (complaintId) => {
+    setStartingId(complaintId);
+    setActionFeedback(null);
+    setError(null);
+
+    try {
+      const updated = await startComplaint(complaintId);
+      setActionFeedback({
+        type: 'success',
+        message: `Complaint #${complaintId.slice(-6)} moved to In Progress.`,
+      });
+
+      setQueue((prev) =>
+        prev.map((c) => (c._id === complaintId ? updated : c))
+      );
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        message: err.message || 'Failed to start field work.',
+      });
+    } finally {
+      setStartingId(null);
+    }
+  };
+
+  // Handle Resolve Success Callback (In Progress -> Resolved)
+  const handleResolveSuccess = (updatedComplaint) => {
+    setActionFeedback({
+      type: 'success',
+      message: `Complaint #${updatedComplaint._id.slice(-6)} confirmed Resolved by Officer.`,
     });
 
     setQueue((prev) =>
@@ -144,7 +186,7 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
           <div className="officer-badge-tag">Municipal Officer Control Center</div>
           <h2>Municipal Grievance Queue</h2>
           <p>
-            Audit reported civic incidents, verify community complaints, and allocate municipal field staff.
+            Audit reported civic incidents, verify complaints, dispatch municipal field teams, monitor work progress, and confirm resolution.
           </p>
         </div>
 
@@ -372,6 +414,8 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
             const [lng, lat] = coords;
             const statusKey = (item.status || 'Reported').toLowerCase().replace(/\s+/g, '-');
             const isVerifying = verifyingId === item._id;
+            const isStarting = startingId === item._id;
+            const teamDisplay = item.assignedTeamName || (item.assignedTo ? `Legacy Staff ${String(item.assignedTo).slice(-6)}` : 'Field Team');
 
             return (
               <div key={item._id} className="complaint-card officer-card">
@@ -471,23 +515,53 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                         className="btn-action btn-assign"
                         onClick={() => setAssigningComplaint(item)}
                       >
-                        👷 Assign Field Staff
+                        👷 Assign Field Team
                       </button>
                     )}
 
-                    {/* Informational badges for post-assignment states */}
+                    {/* Start Work Action - ONLY for Assigned status */}
                     {item.status === 'Assigned' && (
-                      <div className="assigned-status-notice">
-                        <span className="notice-dot purple"></span>
-                        <span>Dispatched to Field Staff <code>{item.assignedTo ? String(item.assignedTo).slice(-6) : 'Assigned'}</code></span>
-                      </div>
+                      <>
+                        <button
+                          type="button"
+                          className="btn-action btn-start-work"
+                          onClick={() => handleStartWork(item._id)}
+                          disabled={isStarting}
+                        >
+                          {isStarting ? (
+                            <>
+                              <span className="spinner-small"></span>
+                              Starting...
+                            </>
+                          ) : (
+                            '▶️ Start Work'
+                          )}
+                        </button>
+                        <div className="assigned-status-notice">
+                          <span className="notice-dot purple"></span>
+                          <span>
+                            Team: <code>{teamDisplay}</code>
+                            {item.assignedTeamId ? ` (${item.assignedTeamId})` : ''}
+                          </span>
+                        </div>
+                      </>
                     )}
 
+                    {/* Confirm Resolution Action - ONLY for In Progress status */}
                     {item.status === 'In Progress' && (
-                      <div className="assigned-status-notice">
-                        <span className="notice-dot orange"></span>
-                        <span>Work underway by Field Staff</span>
-                      </div>
+                      <>
+                        <button
+                          type="button"
+                          className="btn-action btn-resolve-work"
+                          onClick={() => setResolvingComplaint(item)}
+                        >
+                          🏁 Confirm Resolution
+                        </button>
+                        <div className="assigned-status-notice">
+                          <span className="notice-dot orange"></span>
+                          <span>In Progress — <code>{teamDisplay}</code></span>
+                        </div>
+                      </>
                     )}
 
                     {item.status === 'Resolved' && (
@@ -539,9 +613,19 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                       <div className="audit-row">
                         <span className="audit-label">Assigned At:</span>
                         <span>{new Date(item.assignedAt).toString()}</span>
-                        {item.assignedTo && (
-                          <span className="meta-text">(Staff ID: <code>{item.assignedTo}</code>)</span>
+                        {item.assignedTeamName && (
+                          <span className="meta-text">(Team: <code>{item.assignedTeamName}</code>{item.assignedTeamId ? ` / ${item.assignedTeamId}` : ''})</span>
                         )}
+                        {!item.assignedTeamName && item.assignedTo && (
+                          <span className="meta-text">(Legacy Staff ID: <code>{item.assignedTo}</code>)</span>
+                        )}
+                      </div>
+                    )}
+
+                    {item.startedAt && (
+                      <div className="audit-row">
+                        <span className="audit-label">Started At:</span>
+                        <span>{new Date(item.startedAt).toString()}</span>
                       </div>
                     )}
 
@@ -580,12 +664,20 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
         </div>
       )}
 
-      {/* Field Staff Assignment Modal */}
+      {/* Field Team Assignment Modal */}
       <AssignStaffModal
         isOpen={Boolean(assigningComplaint)}
         onClose={() => setAssigningComplaint(null)}
         complaint={assigningComplaint}
         onAssignSuccess={handleAssignSuccess}
+      />
+
+      {/* Officer Resolution Confirmation Modal */}
+      <ResolveComplaintModal
+        isOpen={Boolean(resolvingComplaint)}
+        onClose={() => setResolvingComplaint(null)}
+        complaint={resolvingComplaint}
+        onResolveSuccess={handleResolveSuccess}
       />
     </div>
   );

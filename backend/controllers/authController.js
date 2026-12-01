@@ -1,8 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
-const ALLOWED_ROLES = ['citizen', 'officer', 'field_staff', 'admin'];
-
 /**
  * Register a new user
  */
@@ -11,20 +9,38 @@ const registerUser = async (req, res) => {
     let { name, email, password, role, phone } = req.body;
 
     // Validate required fields
-    if (!name || !email || !password) {
+    if (!name || !email || password === undefined || password === null) {
       return res.status(400).json({
         message: 'Please provide all required fields: name, email, and password',
       });
     }
 
+    if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({
+        message: 'Name, email, and password must be valid strings',
+      });
+    }
+
+    if (phone !== undefined && phone !== null && typeof phone !== 'string') {
+      return res.status(400).json({
+        message: 'Phone number must be a valid string',
+      });
+    }
+
     // Format & trim inputs
-    name = typeof name === 'string' ? name.trim() : name;
-    email = typeof email === 'string' ? email.trim().toLowerCase() : email;
+    name = name.trim();
+    email = email.trim().toLowerCase();
     phone = typeof phone === 'string' ? phone.trim() : phone;
 
     if (!name || !email || !password) {
       return res.status(400).json({
         message: 'Name, email, and password cannot be empty',
+      });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({
+        message: 'Password must be at least 6 characters long',
       });
     }
 

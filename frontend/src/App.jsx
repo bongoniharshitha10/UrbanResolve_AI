@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Navbar from './components/Navbar';
 import CitizenDashboard from './components/CitizenDashboard';
 import OfficerDashboard from './components/OfficerDashboard';
-import FieldStaffDashboard from './components/FieldStaffDashboard';
+import AdminDashboardPlaceholder from './components/AdminDashboardPlaceholder';
 import ReportComplaintModal from './components/ReportComplaintModal';
 import AuthModal from './components/AuthModal';
 import AIDetectionDemo from './components/AIDetectionDemo';
@@ -23,8 +23,8 @@ function App() {
       setUser(storedUser);
       if (storedUser.role === 'officer') {
         setActiveTab('officer');
-      } else if (storedUser.role === 'field_staff') {
-        setActiveTab('field_staff');
+      } else if (storedUser.role === 'admin') {
+        setActiveTab('admin');
       }
     }
   }, []);
@@ -34,8 +34,8 @@ function App() {
     setIsAuthOpen(false);
     if (authenticatedUser?.role === 'officer') {
       setActiveTab('officer');
-    } else if (authenticatedUser?.role === 'field_staff') {
-      setActiveTab('field_staff');
+    } else if (authenticatedUser?.role === 'admin') {
+      setActiveTab('admin');
     } else {
       setActiveTab('citizen');
     }
@@ -44,7 +44,7 @@ function App() {
   const handleLogout = () => {
     clearAuthSession();
     setUser(null);
-    if (activeTab === 'officer' || activeTab === 'field_staff') {
+    if (activeTab === 'officer' || activeTab === 'admin') {
       setActiveTab('citizen');
     }
   };
@@ -89,8 +89,8 @@ function App() {
             onOpenAuth={() => setIsAuthOpen(true)}
           />
         )}
-        {activeTab === 'field_staff' && (
-          <FieldStaffDashboard
+        {activeTab === 'admin' && (
+          <AdminDashboardPlaceholder
             user={user}
             onOpenAuth={() => setIsAuthOpen(true)}
           />

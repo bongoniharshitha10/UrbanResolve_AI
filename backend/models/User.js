@@ -22,7 +22,7 @@ const userSchema = new mongoose.Schema(
     role: {
       type: String,
       required: true,
-      enum: ['citizen', 'officer', 'field_staff', 'admin'],
+      enum: ['citizen', 'officer', 'admin'],
       default: 'citizen',
     },
     phone: {

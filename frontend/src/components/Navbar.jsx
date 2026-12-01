@@ -33,14 +33,14 @@ export default function Navbar({ activeTab, onTabChange, user, onOpenAuth, onLog
             </button>
           )}
 
-          {user && user.role === 'field_staff' && (
+          {user && user.role === 'admin' && (
             <button
               type="button"
-              className={`nav-tab-btn staff-tab ${activeTab === 'field_staff' ? 'active' : ''}`}
-              onClick={() => onTabChange('field_staff')}
+              className={`nav-tab-btn admin-tab ${activeTab === 'admin' ? 'active' : ''}`}
+              onClick={() => onTabChange('admin')}
             >
-              <span className="tab-icon">👷</span>
-              <span>Field Staff Tasks</span>
+              <span className="tab-icon">⚙️</span>
+              <span>Admin Portal</span>
             </button>
           )}
 

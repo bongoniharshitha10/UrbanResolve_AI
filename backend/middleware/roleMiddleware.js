@@ -5,7 +5,6 @@
  * Expected UrbanResolve roles:
  * - 'citizen'
  * - 'officer'
- * - 'field_staff'
  * - 'admin'
  *
  * @param {...string} allowedRoles - One or more roles allowed to access the route

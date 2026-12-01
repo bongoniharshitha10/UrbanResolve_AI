@@ -6,19 +6,18 @@
  *
  * Allowed privileged roles:
  *   - 'officer'
- *   - 'field_staff'
  *   - 'admin'
  *
  * Example:
  *   node scripts/createPrivilegedUser.js "Officer Anita" "anita.officer@urbanresolve.gov" "SecurePass123!" officer "9876543210"
- *   node scripts/createPrivilegedUser.js "Tech Ramesh" "ramesh.tech@urbanresolve.gov" "SecurePass123!" field_staff "9876543211"
+ *   node scripts/createPrivilegedUser.js "Admin Priya" "priya.admin@urbanresolve.gov" "SecurePass123!" admin "9876543211"
  */
 
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
 const mongoose = require('mongoose');
 const User = require('../models/User');
 
-const ALLOWED_PRIVILEGED_ROLES = ['officer', 'field_staff', 'admin'];
+const ALLOWED_PRIVILEGED_ROLES = ['officer', 'admin'];
 
 async function createPrivilegedUser() {
   const args = process.argv.slice(2);

@@ -424,7 +424,17 @@ export default function CitizenDashboard({
                     {item.assignedAt && (
                       <div className="audit-row">
                         <span className="audit-label">Assigned At:</span>
-                        <span>{new Date(item.assignedAt).toString()}</span>
+                        <span>
+                          {new Date(item.assignedAt).toString()}
+                          {item.assignedTeamName ? ` — Team: ${item.assignedTeamName}` : ''}
+                        </span>
+                      </div>
+                    )}
+
+                    {item.startedAt && (
+                      <div className="audit-row">
+                        <span className="audit-label">Work Started At:</span>
+                        <span>{new Date(item.startedAt).toString()}</span>
                       </div>
                     )}
 

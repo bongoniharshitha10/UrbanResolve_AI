@@ -24,6 +24,10 @@ export default function AIDetectionDemo() {
       return;
     }
 
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+
     setError(null);
     setDetections(null);
     setInferenceTime(null);
@@ -188,10 +192,19 @@ export default function AIDetectionDemo() {
                     <div className="bbox-overlay">
                       {detections.map((det, idx) => {
                         const [x1, y1, x2, y2] = det.bbox;
-                        const left = (x1 / imgDimensions.width) * 100;
-                        const top = (y1 / imgDimensions.height) * 100;
-                        const width = ((x2 - x1) / imgDimensions.width) * 100;
-                        const height = ((y2 - y1) / imgDimensions.height) * 100;
+                        // Backend preprocess_image() downscales images > 640px preserving aspect ratio
+                        const maxDim = 640;
+                        const maxCurrent = Math.max(imgDimensions.width, imgDimensions.height);
+                        const inferWidth = maxCurrent > maxDim
+                          ? Math.max(1, Math.round(imgDimensions.width * (maxDim / maxCurrent)))
+                          : imgDimensions.width;
+                        const inferHeight = maxCurrent > maxDim
+                          ? Math.max(1, Math.round(imgDimensions.height * (maxDim / maxCurrent)))
+                          : imgDimensions.height;
+                        const left = (x1 / inferWidth) * 100;
+                        const top = (y1 / inferHeight) * 100;
+                        const width = ((x2 - x1) / inferWidth) * 100;
+                        const height = ((y2 - y1) / inferHeight) * 100;
 
                         return (
                           <div

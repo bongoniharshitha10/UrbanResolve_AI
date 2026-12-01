@@ -212,7 +212,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                 disabled={isLoading}
               />
               <span className="form-hint">
-                Public registration registers a <strong>Citizen</strong> account. Municipal Officers and Field Staff accounts are provisioned administratively.
+                Public registration registers a <strong>Citizen</strong> account. Municipal Officer and Administrator accounts are provisioned administratively.
               </span>
             </div>
           )}

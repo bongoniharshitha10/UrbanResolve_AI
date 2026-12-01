@@ -1,10 +1,24 @@
 const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
-const User = require('../models/User');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 const DUPLICATE_RADIUS_METERS = 100;
 const ACTIVE_STATUSES = ['Reported', 'Verified', 'Assigned', 'In Progress'];
+
+/**
+ * Validate that an optional URL string uses http:// or https://
+ */
+const isValidHttpUrl = (value) => {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Create a new civic complaint
@@ -81,6 +95,25 @@ const createComplaint = async (req, res) => {
 
     const trimmedCategory = typeof category === 'string' && category.trim() ? category.trim() : undefined;
 
+    // Validate optional imageUrl if provided
+    let sanitizedImageUrl;
+    if (imageUrl !== undefined && imageUrl !== null) {
+      if (typeof imageUrl !== 'string') {
+        return res.status(400).json({
+          message: 'Image URL must be a string',
+        });
+      }
+      const trimmedImageUrl = imageUrl.trim();
+      if (trimmedImageUrl) {
+        if (!isValidHttpUrl(trimmedImageUrl)) {
+          return res.status(400).json({
+            message: 'Image URL must use http:// or https://',
+          });
+        }
+        sanitizedImageUrl = trimmedImageUrl;
+      }
+    }
+
     // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS before creating
     const duplicateQuery = {
       status: { $in: ACTIVE_STATUSES },
@@ -116,7 +149,7 @@ const createComplaint = async (req, res) => {
       description: description.trim(),
       category: trimmedCategory,
       severity: severity || undefined,
-      imageUrl: typeof imageUrl === 'string' && imageUrl.trim() ? imageUrl.trim() : undefined,
+      imageUrl: sanitizedImageUrl,
       location: {
         type: 'Point',
         coordinates: [longitude, latitude],
@@ -163,9 +196,8 @@ const getMyComplaints = async (req, res) => {
  * Retrieve a specific complaint by ID with role-based access control
  * - Citizen: Can only retrieve own complaint
  * - Officer: Can retrieve any complaint
- * - Field Staff: Can only retrieve complaints assigned to them
- * - Admin: Access forbidden until admin policy and dashboard are implemented
- * Access: Private (Citizen, Officer, Field Staff)
+ * - Admin: Can retrieve any complaint
+ * Access: Private (Citizen, Officer, Admin)
  */
 const getComplaintById = async (req, res) => {
   try {
@@ -189,10 +221,8 @@ const getComplaintById = async (req, res) => {
 
     if (user.role === 'citizen') {
       query = { _id: id, citizen: user.userId };
-    } else if (user.role === 'officer') {
+    } else if (user.role === 'officer' || user.role === 'admin') {
       query = { _id: id };
-    } else if (user.role === 'field_staff') {
-      query = { _id: id, assignedTo: user.userId };
     } else {
       return res.status(403).json({
         message: 'Access forbidden: insufficient role permissions',
@@ -290,7 +320,7 @@ const verifyComplaint = async (req, res) => {
 };
 
 /**
- * Assign a verified complaint (Verified -> Assigned) to a field staff member
+ * Assign a verified complaint (Verified -> Assigned) to a municipal field team
  * Access: Private (Officer only)
  */
 const assignComplaint = async (req, res) => {
@@ -311,27 +341,17 @@ const assignComplaint = async (req, res) => {
       });
     }
 
-    const { assignedTo } = req.body || {};
+    const { assignedTeamName, assignedTeamId } = req.body || {};
 
-    // Validate assignedTo existence and MongoDB ObjectId format
-    if (!assignedTo || !mongoose.Types.ObjectId.isValid(assignedTo)) {
+    if (!assignedTeamName || typeof assignedTeamName !== 'string' || !assignedTeamName.trim()) {
       return res.status(400).json({
-        message: 'Invalid field staff ID',
+        message: 'Municipal field team name is required and cannot be empty',
       });
     }
 
-    // Look up target field staff user
-    const fieldStaffUser = await User.findById(assignedTo);
-    if (!fieldStaffUser) {
-      return res.status(404).json({
-        message: 'Field staff not found',
-      });
-    }
-
-    // Validate that the target user has role 'field_staff'
-    if (fieldStaffUser.role !== 'field_staff') {
+    if (assignedTeamId !== undefined && assignedTeamId !== null && typeof assignedTeamId !== 'string') {
       return res.status(400).json({
-        message: 'User is not a field staff member',
+        message: 'Field team identifier must be a string',
       });
     }
 
@@ -350,9 +370,15 @@ const assignComplaint = async (req, res) => {
       });
     }
 
-    // Update assignment fields
+    // Update field-team assignment details
     complaint.status = 'Assigned';
-    complaint.assignedTo = fieldStaffUser._id;
+    complaint.assignedTeamName = assignedTeamName.trim();
+    if (typeof assignedTeamId === 'string' && assignedTeamId.trim()) {
+      complaint.assignedTeamId = assignedTeamId.trim();
+    } else {
+      complaint.assignedTeamId = undefined;
+    }
+    complaint.assignedBy = officerId;
     complaint.assignedAt = new Date();
 
     const updatedComplaint = await complaint.save();
@@ -366,40 +392,15 @@ const assignComplaint = async (req, res) => {
 };
 
 /**
- * Retrieve complaints assigned to the authenticated field staff member
- * Access: Private (Field Staff only)
- */
-const getFieldStaffComplaints = async (req, res) => {
-  try {
-    const fieldStaffId = req.user && req.user.userId;
-    if (!fieldStaffId) {
-      return res.status(401).json({
-        message: 'Not authorized, field staff identification missing',
-      });
-    }
-
-    const complaints = await Complaint.find({
-      assignedTo: fieldStaffId,
-    }).sort({ createdAt: -1 });
-
-    return res.status(200).json(complaints);
-  } catch (error) {
-    return res.status(500).json({
-      message: 'An error occurred while retrieving the field staff complaint queue',
-    });
-  }
-};
-
-/**
- * Start work on an assigned complaint (Assigned -> In Progress) by assigned field staff
- * Access: Private (Field Staff only)
+ * Start work on an assigned complaint (Assigned -> In Progress) by an authorized municipal officer
+ * Access: Private (Officer only)
  */
 const startComplaint = async (req, res) => {
   try {
-    const fieldStaffId = req.user && req.user.userId;
-    if (!fieldStaffId) {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
       return res.status(401).json({
-        message: 'Not authorized, field staff identification missing',
+        message: 'Not authorized, officer identification missing',
       });
     }
 
@@ -412,11 +413,7 @@ const startComplaint = async (req, res) => {
       });
     }
 
-    // Find complaint using BOTH _id and assignedTo to strictly enforce assignment ownership
-    const complaint = await Complaint.findOne({
-      _id: id,
-      assignedTo: fieldStaffId,
-    });
+    const complaint = await Complaint.findById(id);
 
     if (!complaint) {
       return res.status(404).json({
@@ -433,6 +430,8 @@ const startComplaint = async (req, res) => {
 
     // Transition status to In Progress
     complaint.status = 'In Progress';
+    complaint.startedBy = officerId;
+    complaint.startedAt = new Date();
 
     const updatedComplaint = await complaint.save();
 
@@ -445,15 +444,15 @@ const startComplaint = async (req, res) => {
 };
 
 /**
- * Resolve an in-progress complaint (In Progress -> Resolved) by assigned field staff
- * Access: Private (Field Staff only)
+ * Confirm resolution of an in-progress complaint (In Progress -> Resolved) by an authorized municipal officer
+ * Access: Private (Officer only)
  */
 const resolveComplaint = async (req, res) => {
   try {
-    const fieldStaffId = req.user && req.user.userId;
-    if (!fieldStaffId) {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
       return res.status(401).json({
-        message: 'Not authorized, field staff identification missing',
+        message: 'Not authorized, officer identification missing',
       });
     }
 
@@ -466,11 +465,7 @@ const resolveComplaint = async (req, res) => {
       });
     }
 
-    // Find complaint using BOTH _id and assignedTo to strictly enforce assignment ownership
-    const complaint = await Complaint.findOne({
-      _id: id,
-      assignedTo: fieldStaffId,
-    });
+    const complaint = await Complaint.findById(id);
 
     if (!complaint) {
       return res.status(404).json({
@@ -504,11 +499,22 @@ const resolveComplaint = async (req, res) => {
           message: 'Resolved image URL must be a string',
         });
       }
-      complaint.resolvedImageUrl = resolvedImageUrl.trim();
+      const trimmedResolvedUrl = resolvedImageUrl.trim();
+      if (trimmedResolvedUrl) {
+        if (!isValidHttpUrl(trimmedResolvedUrl)) {
+          return res.status(400).json({
+            message: 'Resolved image URL must use http:// or https://',
+          });
+        }
+        complaint.resolvedImageUrl = trimmedResolvedUrl;
+      } else {
+        complaint.resolvedImageUrl = undefined;
+      }
     }
 
     // Server-controlled transition to Resolved
     complaint.status = 'Resolved';
+    complaint.resolvedBy = officerId;
     complaint.resolvedAt = new Date();
 
     const updatedComplaint = await complaint.save();
@@ -521,31 +527,6 @@ const resolveComplaint = async (req, res) => {
   }
 };
 
-/**
- * Retrieve eligible field staff users for assignment
- * Access: Private (Officer only)
- */
-const getFieldStaffList = async (req, res) => {
-  try {
-    const officerId = req.user && req.user.userId;
-    if (!officerId) {
-      return res.status(401).json({
-        message: 'Not authorized, officer identification missing',
-      });
-    }
-
-    const fieldStaff = await User.find({ role: 'field_staff' })
-      .select('_id name email phone createdAt')
-      .sort({ name: 1 });
-
-    return res.status(200).json(fieldStaff);
-  } catch (error) {
-    return res.status(500).json({
-      message: 'An error occurred while retrieving field staff members',
-    });
-  }
-};
-
 module.exports = {
   createComplaint,
   getMyComplaints,
@@ -553,10 +534,8 @@ module.exports = {
   getOfficerComplaints,
   verifyComplaint,
   assignComplaint,
-  getFieldStaffComplaints,
   startComplaint,
   resolveComplaint,
-  getFieldStaffList,
 };
 
 

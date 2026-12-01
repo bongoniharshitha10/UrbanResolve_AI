@@ -21,10 +21,18 @@ export default function ResolveComplaintModal({ isOpen, onClose, complaint, onRe
         payload.resolutionNote = resolutionNote.trim();
       }
       if (resolvedImageUrl.trim()) {
-        payload.resolvedImageUrl = resolvedImageUrl.trim();
+        const trimmedUrl = resolvedImageUrl.trim();
+        if (!/^https?:\/\//i.test(trimmedUrl)) {
+          setError('Resolution proof image URL must start with http:// or https://.');
+          setIsSubmitting(false);
+          return;
+        }
+        payload.resolvedImageUrl = trimmedUrl;
       }
 
       const updatedComplaint = await resolveComplaint(complaint._id, payload);
+      setResolutionNote('');
+      setResolvedImageUrl('');
       onResolveSuccess(updatedComplaint);
       onClose();
     } catch (err) {
@@ -85,11 +93,11 @@ export default function ResolveComplaintModal({ isOpen, onClose, complaint, onRe
 
         <form onSubmit={handleSubmit} className="resolve-form">
           <div className="form-group">
-            <label htmlFor="resolve-note">Field Remediation Note</label>
+            <label htmlFor="resolve-note">Officer Resolution Confirmation Note</label>
             <textarea
               id="resolve-note"
               rows="3"
-              placeholder="Detail the work carried out (e.g. Cleared 1.5 tons of debris, replaced drainage cover, restored water flow)..."
+              placeholder="Detail the verified remediation carried out by the field team (e.g. Cleared debris, patched pothole, restored drainage flow)..."
               value={resolutionNote}
               onChange={(e) => {
                 setResolutionNote(e.target.value);
@@ -98,7 +106,7 @@ export default function ResolveComplaintModal({ isOpen, onClose, complaint, onRe
               disabled={isSubmitting}
             ></textarea>
             <span className="form-hint">
-              This note will be recorded in the permanent audit trail and made visible to the citizen and officer.
+              This note will be recorded in the permanent audit trail and made visible to the citizen.
             </span>
           </div>
 

@@ -110,12 +110,35 @@ const complaintSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
     },
+    assignedTeamName: {
+      type: String,
+      trim: true,
+    },
+    assignedTeamId: {
+      type: String,
+      trim: true,
+    },
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
     assignedAt: {
+      type: Date,
+    },
+    startedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    startedAt: {
       type: Date,
     },
     resolutionNote: {
       type: String,
       trim: true,
+    },
+    resolvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
     },
     resolvedAt: {
       type: Date,

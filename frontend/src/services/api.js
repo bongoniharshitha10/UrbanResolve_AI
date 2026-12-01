@@ -91,7 +91,7 @@ async function request(endpoint, options = {}) {
 }
 
 /**
- * Register a new user (citizen or officer)
+ * Register a new citizen user
  * @param {Object} payload { name, email, password, phone, role }
  */
 export async function registerUser(payload) {
@@ -175,41 +175,21 @@ export async function verifyComplaint(id) {
 }
 
 /**
- * Assign a verified complaint (Verified -> Assigned) to a field staff member
+ * Assign a verified complaint (Verified -> Assigned) to a municipal field team
  * Access: Private (Officer only)
  * @param {string} id - Complaint ObjectId
- * @param {string} assignedTo - Target field staff User ObjectId
+ * @param {Object} payload - { assignedTeamName: string, assignedTeamId?: string }
  */
-export async function assignComplaint(id, assignedTo) {
+export async function assignComplaint(id, payload) {
   return request(`/complaints/${id}/assign`, {
     method: 'POST',
-    body: JSON.stringify({ assignedTo }),
-  });
-}
-
-/**
- * Retrieve eligible field staff members for assignment
- * Access: Private (Officer only)
- */
-export async function getFieldStaffList() {
-  return request('/complaints/officer/field-staff', {
-    method: 'GET',
-  });
-}
-
-/**
- * Fetch complaints assigned to the authenticated field staff member
- * Access: Private (Field Staff only)
- */
-export async function getFieldStaffQueue() {
-  return request('/complaints/field-staff/queue', {
-    method: 'GET',
+    body: JSON.stringify(payload),
   });
 }
 
 /**
  * Start work on an assigned complaint (Assigned -> In Progress)
- * Access: Private (Field Staff only)
+ * Access: Private (Officer only)
  * @param {string} id - Complaint ObjectId
  */
 export async function startComplaint(id) {
@@ -219,8 +199,8 @@ export async function startComplaint(id) {
 }
 
 /**
- * Resolve an in-progress complaint (In Progress -> Resolved)
- * Access: Private (Field Staff only)
+ * Confirm resolution of an in-progress complaint (In Progress -> Resolved)
+ * Access: Private (Officer only)
  * @param {string} id - Complaint ObjectId
  * @param {Object} payload - { resolutionNote?: string, resolvedImageUrl?: string }
  */

@@ -22,6 +22,8 @@ export default function ComplaintLifecycleTracker({ status, complaint }) {
         return complaint.verifiedAt ? new Date(complaint.verifiedAt).toLocaleDateString() : null;
       case 'Assigned':
         return complaint.assignedAt ? new Date(complaint.assignedAt).toLocaleDateString() : null;
+      case 'In Progress':
+        return complaint.startedAt ? new Date(complaint.startedAt).toLocaleDateString() : null;
       case 'Resolved':
         return complaint.resolvedAt ? new Date(complaint.resolvedAt).toLocaleDateString() : null;
       default:
