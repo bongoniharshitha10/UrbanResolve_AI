@@ -27,22 +27,44 @@ class TestFlaskAPI(unittest.TestCase):
 
     # --- 1. Health Endpoint ---
 
-    def test_health_endpoint_returns_200(self):
-        """GET /health must return HTTP 200 with service and status ok."""
+    @patch("app.get_model")
+    def test_health_endpoint_returns_200(self, mock_get_model):
+        """GET /health must return HTTP 200 with model capability metadata."""
+        fake_model = MagicMock()
+        fake_model.names = {0: "person", 2: "car"}
+        mock_get_model.return_value = fake_model
+
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertIsInstance(data, dict)
         self.assertEqual(data.get("status"), "ok")
         self.assertEqual(data.get("service"), "urbanresolve-ai")
+        self.assertTrue(data.get("model_loaded"))
+        self.assertFalse(data.get("supports_civic_detection"))
+        self.assertEqual(data.get("civic_classes_supported"), [])
+        self.assertEqual(data.get("supported_classes"), ["person", "car"])
+
+    @patch("app.get_model")
+    def test_health_endpoint_handles_missing_model(self, mock_get_model):
+        """GET /health reports model_loaded False when weights are missing."""
+        mock_get_model.side_effect = FileNotFoundError("Missing weights")
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data.get("status"), "ok")
+        self.assertFalse(data.get("model_loaded"))
+        self.assertFalse(data.get("supports_civic_detection"))
 
     # --- 2. Valid Image Upload & Schema ---
 
     @patch("app.detect_objects")
     @patch("app.get_model")
     def test_valid_image_upload_returns_expected_schema(self, mock_get_model, mock_detect_objects):
-        """Valid JPEG upload must return HTTP 200 with success: true and detections list."""
-        mock_get_model.return_value = MagicMock()
+        """Valid JPEG upload with COCO model must not fabricate civic severity."""
+        fake_model = MagicMock()
+        fake_model.names = {0: "person", 2: "car"}
+        mock_get_model.return_value = fake_model
         mock_detect_objects.return_value = [
             {
                 "class_name": "car",
@@ -62,6 +84,11 @@ class TestFlaskAPI(unittest.TestCase):
         self.assertIsInstance(data, dict)
         self.assertTrue(data.get("success"))
         self.assertIn("detections", data)
+        self.assertFalse(data.get("supports_civic_detection"))
+        self.assertIsNone(data.get("primary_issue"))
+        self.assertIsNone(data.get("ai_severity"))
+        self.assertIsNone(data.get("severity_score"))
+        self.assertEqual(data.get("processed_size"), {"width": 100, "height": 100})
 
         detections = data["detections"]
         self.assertIsInstance(detections, list)
@@ -71,6 +98,40 @@ class TestFlaskAPI(unittest.TestCase):
         self.assertEqual(detection["class_name"], "car")
         self.assertEqual(detection["confidence"], 0.8923)
         self.assertEqual(detection["bbox"], [10.0, 20.0, 100.0, 200.0])
+
+    @patch("app.detect_objects")
+    @patch("app.get_model")
+    def test_civic_model_returns_primary_issue_and_severity(self, mock_get_model, mock_detect_objects):
+        """Civic model detections must compute primary_issue, top_confidence, and ai_severity."""
+        civic_model = MagicMock()
+        civic_model.names = {
+            0: "pothole",
+            1: "garbage",
+            2: "road_damage",
+            3: "water_leakage",
+            4: "broken_streetlight",
+            5: "drainage_issue",
+        }
+        mock_get_model.return_value = civic_model
+        mock_detect_objects.return_value = [
+            {"class_name": "pothole", "confidence": 0.88, "bbox": [10.0, 10.0, 70.0, 70.0]},
+        ]
+
+        response = self.client.post(
+            "/detect",
+            data={"image": (io.BytesIO(self.valid_jpeg_bytes), "pothole.jpg")},
+            content_type="multipart/form-data",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data.get("success"))
+        self.assertTrue(data.get("supports_civic_detection"))
+        self.assertEqual(data.get("primary_issue"), "pothole")
+        self.assertEqual(data.get("top_confidence"), 0.88)
+        self.assertIn(data.get("ai_severity"), ("Low", "Medium", "High", "Critical"))
+        self.assertIsNotNone(data.get("severity_score"))
+        self.assertEqual(data.get("processed_size"), {"width": 100, "height": 100})
 
     @patch("app.detect_objects")
     @patch("app.get_model")

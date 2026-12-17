@@ -11,7 +11,14 @@ from ultralytics import YOLO
 # Ensure ai-service root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from object_detection import detect_objects, load_model
+from object_detection import (
+    DEFAULT_MODEL_PATH,
+    detect_objects,
+    detect_objects_with_metadata,
+    get_configured_model_path,
+    inspect_model_capabilities,
+    load_model,
+)
 
 
 class TestObjectDetection(unittest.TestCase):
@@ -287,6 +294,35 @@ class TestObjectDetection(unittest.TestCase):
         self.mock_model.predict.assert_called_once()
         _, kwargs = self.mock_model.predict.call_args
         self.assertIsInstance(kwargs.get("source"), np.ndarray)
+
+    # --- 5. Model Path Configuration & Civic Capability Inspection ---
+
+    def test_get_configured_model_path_uses_env_and_fallback(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("YOLO_MODEL_PATH", None)
+            self.assertEqual(get_configured_model_path(), DEFAULT_MODEL_PATH)
+
+        with patch.dict(os.environ, {"YOLO_MODEL_PATH": "C:/custom/civic_best.pt"}):
+            self.assertEqual(get_configured_model_path(), "C:/custom/civic_best.pt")
+
+    def test_inspect_model_capabilities_coco_vs_civic(self):
+        coco_model = MagicMock()
+        coco_model.names = {0: "person", 1: "bicycle", 2: "car"}
+        coco_caps = inspect_model_capabilities(coco_model)
+        self.assertFalse(coco_caps["supports_civic_detection"])
+        self.assertEqual(coco_caps["civic_classes_supported"], [])
+
+        civic_model = MagicMock()
+        civic_model.names = {0: "pothole", 1: "garbage", 2: "road_damage"}
+        civic_caps = inspect_model_capabilities(civic_model)
+        self.assertTrue(civic_caps["supports_civic_detection"])
+        self.assertEqual(civic_caps["civic_classes_supported"], ["pothole", "garbage", "road_damage"])
+
+    def test_detect_objects_with_metadata_includes_processed_size(self):
+        self.mock_model.predict.return_value = [self._create_mock_result([])]
+        res = detect_objects_with_metadata(self.dummy_image, model=self.mock_model)
+        self.assertEqual(res["detections"], [])
+        self.assertEqual(res["processed_size"], {"width": 100, "height": 100})
 
 
 if __name__ == "__main__":

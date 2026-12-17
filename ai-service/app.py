@@ -3,7 +3,14 @@ import tempfile
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from object_detection import detect_objects, load_model
+from image_processing import preprocess_image
+from object_detection import (
+    detect_objects,
+    get_configured_model_path,
+    inspect_model_capabilities,
+    load_model,
+)
+from severity_assessment import CIVIC_CLASSES, assess_severity
 
 app = Flask(__name__)
 
@@ -11,17 +18,20 @@ app = Flask(__name__)
 MAX_UPLOAD_SIZE = 5 * 1024 * 1024
 app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_SIZE
 
-MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "yolov8n.pt")
+MODEL_PATH = get_configured_model_path()
 _cached_model = None
+_cached_model_path = None
 
 
 def get_model():
-    """Load and cache the YOLO model instance, loading only when needed."""
-    global _cached_model
-    if _cached_model is None:
-        if not os.path.exists(MODEL_PATH) or not os.path.isfile(MODEL_PATH):
+    """Load and cache the YOLO model instance from YOLO_MODEL_PATH or default fallback."""
+    global _cached_model, _cached_model_path
+    model_path = get_configured_model_path()
+    if _cached_model is None or (_cached_model_path is not None and _cached_model_path != model_path):
+        if not os.path.exists(model_path) or not os.path.isfile(model_path):
             raise FileNotFoundError("Local model weights file not found.")
-        _cached_model = load_model(MODEL_PATH)
+        _cached_model = load_model(model_path)
+        _cached_model_path = model_path
     return _cached_model
 
 
@@ -44,9 +54,30 @@ def add_cors_headers(response):
 
 @app.route('/health', methods=['GET'])
 def health():
+    model_path = get_configured_model_path()
+    model_name = os.path.basename(model_path)
+    model_loaded = False
+    capabilities = {
+        "supported_classes": [],
+        "civic_classes_supported": [],
+        "supports_civic_detection": False,
+    }
+
+    try:
+        model = get_model()
+        model_loaded = True
+        capabilities = inspect_model_capabilities(model)
+    except Exception:
+        model_loaded = False
+
     return jsonify({
         "status": "ok",
-        "service": "urbanresolve-ai"
+        "service": "urbanresolve-ai",
+        "model_loaded": model_loaded,
+        "model_name": model_name,
+        "supported_classes": capabilities["supported_classes"],
+        "civic_classes_supported": capabilities["civic_classes_supported"],
+        "supports_civic_detection": capabilities["supports_civic_detection"],
     }), 200
 
 
@@ -110,9 +141,61 @@ def detect():
         temp_file.close()
 
         detections = detect_objects(temp_path, model=model)
+        processed_img = preprocess_image(temp_path)
+        proc_h, proc_w = processed_img.shape[:2]
+        processed_size = {"width": int(proc_w), "height": int(proc_h)}
+
+        capabilities = inspect_model_capabilities(model)
+        supports_civic = capabilities["supports_civic_detection"]
+        model_version = os.path.basename(get_configured_model_path())
+
+        if not supports_civic:
+            return jsonify({
+                "success": True,
+                "detections": detections,
+                "supports_civic_detection": False,
+                "primary_issue": None,
+                "top_confidence": None,
+                "ai_severity": None,
+                "severity_score": None,
+                "severity_explanation": (
+                    "Loaded model does not support civic issue detection "
+                    "(generic or non-civic model)."
+                ),
+                "model_version": model_version,
+                "processed_size": processed_size,
+            }), 200
+
+        civic_detections = [
+            d for d in detections
+            if isinstance(d, dict) and d.get("class_name") in CIVIC_CLASSES
+        ]
+
+        if civic_detections:
+            top_det = max(civic_detections, key=lambda d: d.get("confidence", 0.0))
+            primary_issue = top_det.get("class_name")
+            top_confidence = top_det.get("confidence")
+        else:
+            primary_issue = None
+            top_confidence = None
+
+        severity_result = assess_severity(
+            civic_detections,
+            image_width=processed_size["width"],
+            image_height=processed_size["height"],
+        )
+
         return jsonify({
             "success": True,
-            "detections": detections
+            "detections": detections,
+            "supports_civic_detection": True,
+            "primary_issue": primary_issue,
+            "top_confidence": top_confidence,
+            "ai_severity": severity_result["severity"],
+            "severity_score": severity_result["severity_score"],
+            "severity_explanation": severity_result["explanation"],
+            "model_version": model_version,
+            "processed_size": processed_size,
         }), 200
     except ValueError:
         return jsonify({
