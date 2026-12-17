@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getOfficerQueue, verifyComplaint, startComplaint } from '../services/api';
 import ComplaintLifecycleTracker from './ComplaintLifecycleTracker';
+import ComplaintPhotoThumbnail from './ComplaintPhotoThumbnail';
 import AssignStaffModal from './AssignStaffModal';
 import ResolveComplaintModal from './ResolveComplaintModal';
 
@@ -479,6 +480,13 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                       </a>
                     )}
                   </div>
+
+                  {item.imageUrl && (
+                    <ComplaintPhotoThumbnail
+                      imageUrl={item.imageUrl}
+                      alt={`Citizen photograph for ticket #${item._id.slice(-6)}`}
+                    />
+                  )}
                 </div>
 
                 {/* 5-Stage Visual Lifecycle Tracker */}

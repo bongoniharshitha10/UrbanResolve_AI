@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
+const cloudinaryService = require('../config/cloudinary');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 const DUPLICATE_RADIUS_METERS = 100;
@@ -21,7 +22,23 @@ const isValidHttpUrl = (value) => {
 };
 
 /**
- * Create a new civic complaint
+ * Parse a coordinate value from either a JSON number or a multipart form string.
+ */
+const parseCoordinate = (value) => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : NaN;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return NaN;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  return NaN;
+};
+
+/**
+ * Create a new civic complaint with validated photograph upload to Cloudinary
  * Access: Private (Citizen only)
  */
 const createComplaint = async (req, res) => {
@@ -33,7 +50,7 @@ const createComplaint = async (req, res) => {
       });
     }
 
-    let { description, location, category, severity, imageUrl } = req.body;
+    let { description, location, category, severity, imageUrl, latitude: rawLat, longitude: rawLng } = req.body || {};
 
     // Validate description
     if (!description || typeof description !== 'string' || !description.trim()) {
@@ -42,36 +59,56 @@ const createComplaint = async (req, res) => {
       });
     }
 
-    // Validate location presence and structure
-    if (!location || typeof location !== 'object') {
-      return res.status(400).json({
-        message: 'Location is required and must be an object',
-      });
-    }
+    // Parse location from either GeoJSON object/string or multipart latitude/longitude fields
+    let longitude;
+    let latitude;
 
-    if (location.type !== 'Point') {
-      return res.status(400).json({
-        message: 'Location type must be "Point"',
-      });
-    }
+    if (rawLat !== undefined || rawLng !== undefined) {
+      latitude = parseCoordinate(rawLat);
+      longitude = parseCoordinate(rawLng);
 
-    if (!Array.isArray(location.coordinates) || location.coordinates.length !== 2) {
-      return res.status(400).json({
-        message: 'Location coordinates must be an array of two numbers: [longitude, latitude]',
-      });
-    }
+      if (Number.isNaN(longitude) || Number.isNaN(latitude)) {
+        return res.status(400).json({
+          message: 'Coordinates must contain valid numbers for latitude and longitude',
+        });
+      }
+    } else {
+      if (typeof location === 'string') {
+        try {
+          location = JSON.parse(location);
+        } catch {
+          return res.status(400).json({
+            message: 'Location must be a valid GeoJSON Point object',
+          });
+        }
+      }
 
-    const [longitude, latitude] = location.coordinates;
+      if (!location || typeof location !== 'object') {
+        return res.status(400).json({
+          message: 'Location is required and must be an object',
+        });
+      }
 
-    if (
-      typeof longitude !== 'number' ||
-      Number.isNaN(longitude) ||
-      typeof latitude !== 'number' ||
-      Number.isNaN(latitude)
-    ) {
-      return res.status(400).json({
-        message: 'Coordinates must contain valid numbers for longitude and latitude',
-      });
+      if (location.type !== 'Point') {
+        return res.status(400).json({
+          message: 'Location type must be "Point"',
+        });
+      }
+
+      if (!Array.isArray(location.coordinates) || location.coordinates.length !== 2) {
+        return res.status(400).json({
+          message: 'Location coordinates must be an array of two numbers: [longitude, latitude]',
+        });
+      }
+
+      longitude = parseCoordinate(location.coordinates[0]);
+      latitude = parseCoordinate(location.coordinates[1]);
+
+      if (Number.isNaN(longitude) || Number.isNaN(latitude)) {
+        return res.status(400).json({
+          message: 'Coordinates must contain valid numbers for longitude and latitude',
+        });
+      }
     }
 
     if (longitude < -180 || longitude > 180) {
@@ -95,8 +132,7 @@ const createComplaint = async (req, res) => {
 
     const trimmedCategory = typeof category === 'string' && category.trim() ? category.trim() : undefined;
 
-    // Validate optional imageUrl if provided
-    let sanitizedImageUrl;
+    // Validate optional imageUrl if provided without file upload
     if (imageUrl !== undefined && imageUrl !== null) {
       if (typeof imageUrl !== 'string') {
         return res.status(400).json({
@@ -104,17 +140,21 @@ const createComplaint = async (req, res) => {
         });
       }
       const trimmedImageUrl = imageUrl.trim();
-      if (trimmedImageUrl) {
-        if (!isValidHttpUrl(trimmedImageUrl)) {
-          return res.status(400).json({
-            message: 'Image URL must use http:// or https://',
-          });
-        }
-        sanitizedImageUrl = trimmedImageUrl;
+      if (trimmedImageUrl && !isValidHttpUrl(trimmedImageUrl)) {
+        return res.status(400).json({
+          message: 'Image URL must use http:// or https://',
+        });
       }
     }
 
-    // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS before creating
+    // Ensure an uploaded photograph is present before proceeding
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        message: 'Complaint photograph is required',
+      });
+    }
+
+    // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS before uploading to Cloudinary
     const duplicateQuery = {
       status: { $in: ACTIVE_STATUSES },
       location: {
@@ -143,26 +183,52 @@ const createComplaint = async (req, res) => {
       });
     }
 
+    // Upload validated image buffer to Cloudinary
+    let uploadResult;
+    try {
+      uploadResult = await cloudinaryService.uploadComplaintImage(req.file.buffer);
+    } catch {
+      return res.status(502).json({
+        message: 'Failed to upload complaint photograph. Please try again later.',
+      });
+    }
+
     // Create complaint document with strictly server-controlled fields
     const complaint = new Complaint({
       citizen: citizenId,
       description: description.trim(),
       category: trimmedCategory,
       severity: severity || undefined,
-      imageUrl: sanitizedImageUrl,
+      imageUrl: uploadResult.secureUrl,
+      imageMetadata: {
+        publicId: uploadResult.publicId,
+        format: uploadResult.format,
+        width: uploadResult.width,
+        height: uploadResult.height,
+        bytes: uploadResult.bytes,
+        originalFilename: req.file.originalname,
+        uploadedAt: uploadResult.uploadedAt || new Date(),
+      },
       location: {
         type: 'Point',
         coordinates: [longitude, latitude],
       },
     });
 
-    const savedComplaint = await complaint.save();
-
-    return res.status(201).json({
-      message: 'Complaint created successfully',
-      complaint: savedComplaint,
-    });
-  } catch (error) {
+    try {
+      const savedComplaint = await complaint.save();
+      return res.status(201).json({
+        message: 'Complaint created successfully',
+        complaint: savedComplaint,
+      });
+    } catch {
+      // Roll back Cloudinary asset if MongoDB save fails
+      await cloudinaryService.deleteCloudinaryImage(uploadResult.publicId);
+      return res.status(500).json({
+        message: 'An error occurred while creating the complaint',
+      });
+    }
+  } catch {
     return res.status(500).json({
       message: 'An error occurred while creating the complaint',
     });

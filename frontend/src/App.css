@@ -2169,4 +2169,104 @@ body {
   max-width: 600px;
 }
 
+/* ==========================================================================
+   Complaint Photograph Upload & Thumbnail Previews (Phase B)
+   ========================================================================== */
+
+.report-upload-box {
+  border: 2px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 20px 16px;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.45);
+  transition: all 0.2s ease;
+}
+
+.report-upload-box:hover {
+  border-color: var(--primary-color);
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.report-preview-card {
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.report-preview-img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  display: block;
+  background: #020617;
+}
+
+.report-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--card-border);
+}
+
+.report-file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.report-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.complaint-photo-container {
+  margin-bottom: 16px;
+}
+
+.complaint-photo-link {
+  display: inline-block;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+  background: #020617;
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.complaint-photo-link:hover {
+  border-color: rgba(59, 130, 246, 0.5);
+  transform: translateY(-1px);
+}
+
+.complaint-photo-thumb {
+  display: block;
+  max-width: 260px;
+  max-height: 170px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+
+.complaint-photo-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.45);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { createComplaint } from '../services/api';
 
 const CATEGORIES = [
@@ -12,6 +12,8 @@ const CATEGORIES = [
 ];
 
 const SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
   const [formData, setFormData] = useState({
@@ -20,22 +22,98 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
     severity: 'Medium',
     latitude: '',
     longitude: '',
-    imageUrl: '',
   });
 
+  const [selectedImage, setSelectedImage] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [geoLocating, setGeoLocating] = useState(false);
   const [geoMessage, setGeoMessage] = useState(null);
   const [error, setError] = useState(null);
   const [duplicateWarning, setDuplicateWarning] = useState(null);
+  const fileInputRef = useRef(null);
+
+  // Revoke object URL on replacement or unmount
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
 
   if (!isOpen) return null;
+
+  const resetModalState = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    setFormData({
+      description: '',
+      category: 'Roads & Footpaths',
+      severity: 'Medium',
+      latitude: '',
+      longitude: '',
+    });
+    setSelectedImage(null);
+    setPreviewUrl(null);
+    setGeoMessage(null);
+    setError(null);
+    setDuplicateWarning(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleClose = () => {
+    if (isLoading) return;
+    resetModalState();
+    onClose();
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
     if (error) setError(null);
     if (duplicateWarning) setDuplicateWarning(null);
+  };
+
+  const handleImageChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      setError('Invalid image format. Please select a JPEG, PNG, or WebP photograph.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      setError('Selected image exceeds the 5 MB file size limit.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+
+    setError(null);
+    if (duplicateWarning) setDuplicateWarning(null);
+    setSelectedImage(file);
+    setPreviewUrl(URL.createObjectURL(file));
+  };
+
+  const handleRemoveImage = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    setSelectedImage(null);
+    setPreviewUrl(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    if (error) setError(null);
   };
 
   const handleGetLocation = () => {
@@ -85,6 +163,11 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
       return;
     }
 
+    if (!selectedImage) {
+      setError('Please attach a photograph of the civic issue (JPEG, PNG, or WebP, max 5 MB).');
+      return;
+    }
+
     const latNum = parseFloat(formData.latitude);
     const lngNum = parseFloat(formData.longitude);
 
@@ -106,20 +189,13 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
     setIsLoading(true);
 
     try {
-      // Backend expects GeoJSON Point coordinates: [longitude, latitude]
-      const payload = {
-        description: desc,
-        category: formData.category,
-        severity: formData.severity,
-        location: {
-          type: 'Point',
-          coordinates: [lngNum, latNum],
-        },
-      };
-
-      if (formData.imageUrl.trim()) {
-        payload.imageUrl = formData.imageUrl.trim();
-      }
+      const payload = new FormData();
+      payload.append('image', selectedImage);
+      payload.append('description', desc);
+      payload.append('category', formData.category);
+      payload.append('severity', formData.severity);
+      payload.append('latitude', String(latNum));
+      payload.append('longitude', String(lngNum));
 
       const res = await createComplaint(payload);
 
@@ -135,6 +211,7 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
 
       // Success
       onSuccess(res.complaint);
+      resetModalState();
       onClose();
     } catch (err) {
       setError(err.message || 'Failed to submit complaint. Please try again.');
@@ -144,7 +221,7 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleClose}>
       <div
         className="modal-container report-modal"
         onClick={(e) => e.stopPropagation()}
@@ -159,8 +236,9 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
           <button
             type="button"
             className="modal-close-btn"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close dialog"
+            disabled={isLoading}
           >
             ✕
           </button>
@@ -209,7 +287,7 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
               </div>
             )}
             <p className="dup-footer-hint">
-              A report for this issue is already in the municipal pipeline. Duplicate submission has been prevented to avoid redundant staff dispatch.
+              A report for this issue is already in the municipal pipeline. Duplicate submission has been prevented to avoid redundant crew dispatch.
             </p>
           </div>
         )}
@@ -321,19 +399,74 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
             </span>
           </div>
 
+          {/* Required Photograph Upload Section */}
           <div className="form-group">
-            <label htmlFor="comp-image">Image URL (Optional)</label>
+            <label htmlFor="comp-image-file">Complaint Photograph *</label>
             <input
-              id="comp-image"
-              type="url"
-              name="imageUrl"
-              placeholder="https://example.com/photos/pothole.jpg"
-              value={formData.imageUrl}
-              onChange={handleChange}
+              ref={fileInputRef}
+              id="comp-image-file"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="file-input-hidden"
+              onChange={handleImageChange}
               disabled={isLoading}
             />
+
+            {!previewUrl ? (
+              <div
+                className="report-upload-box"
+                onClick={() => !isLoading && fileInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && !isLoading) {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+              >
+                <span className="upload-icon">📷</span>
+                <strong>Click to select a complaint photograph</strong>
+                <span className="upload-hint">JPEG, PNG, or WebP (Max 5 MB)</span>
+              </div>
+            ) : (
+              <div className="report-preview-card">
+                <img
+                  src={previewUrl}
+                  alt="Selected civic issue preview"
+                  className="report-preview-img"
+                />
+                <div className="report-preview-footer">
+                  <div className="report-file-info">
+                    <span className="meta-name">{selectedImage?.name}</span>
+                    <span className="upload-hint">
+                      {selectedImage ? `${(selectedImage.size / (1024 * 1024)).toFixed(2)} MB` : ''}
+                    </span>
+                  </div>
+                  <div className="report-preview-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '6px 12px', fontSize: '12px' }}
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={isLoading}
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      className="clear-btn"
+                      onClick={handleRemoveImage}
+                      disabled={isLoading}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             <span className="form-hint">
-              Provide a direct image URL if hosted online. (For real-time object detection preview, use the AI Detection tab).
+              Photos are validated and securely stored in Cloudinary.
             </span>
           </div>
 
@@ -341,7 +474,7 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
             <button
               type="button"
               className="btn-secondary"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={isLoading}
             >
               Cancel
@@ -354,7 +487,7 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
               {isLoading ? (
                 <>
                   <span className="spinner-small"></span>
-                  Submitting Issue...
+                  Uploading &amp; Submitting...
                 </>
               ) : (
                 'Submit Civic Complaint'

@@ -30,6 +30,32 @@ const complaintSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    imageMetadata: {
+      publicId: {
+        type: String,
+        trim: true,
+      },
+      format: {
+        type: String,
+        trim: true,
+      },
+      width: {
+        type: Number,
+      },
+      height: {
+        type: Number,
+      },
+      bytes: {
+        type: Number,
+      },
+      originalFilename: {
+        type: String,
+        trim: true,
+      },
+      uploadedAt: {
+        type: Date,
+      },
+    },
     location: {
       type: {
         type: String,

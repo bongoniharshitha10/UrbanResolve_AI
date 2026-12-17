@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getMyComplaints } from '../services/api';
 import ComplaintLifecycleTracker from './ComplaintLifecycleTracker';
+import ComplaintPhotoThumbnail from './ComplaintPhotoThumbnail';
 
 export default function CitizenDashboard({
   user,
@@ -384,6 +385,13 @@ export default function CitizenDashboard({
                       <span className="meta-text">#{item._id.slice(-6)}</span>
                     </div>
                   </div>
+
+                  {item.imageUrl && (
+                    <ComplaintPhotoThumbnail
+                      imageUrl={item.imageUrl}
+                      alt={`Photograph for ${item.category || 'civic'} complaint`}
+                    />
+                  )}
                 </div>
 
                 {/* 5-Stage Visual Lifecycle Tracker */}

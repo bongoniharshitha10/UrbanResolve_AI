@@ -48,8 +48,9 @@ export const clearAuthSession = () => {
  */
 async function request(endpoint, options = {}) {
   const token = getAuthToken();
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {}),
   };
 
@@ -143,13 +144,14 @@ export async function getComplaintById(id) {
 }
 
 /**
- * Create a new civic complaint
- * @param {Object} payload { description, location: { type: 'Point', coordinates: [lng, lat] }, category?, severity?, imageUrl? }
+ * Create a new civic complaint (supports FormData with image file or JSON payload)
+ * @param {FormData|Object} payload
  */
 export async function createComplaint(payload) {
+  const isFormData = typeof FormData !== 'undefined' && payload instanceof FormData;
   return request('/complaints', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: isFormData ? payload : JSON.stringify(payload),
   });
 }
 
