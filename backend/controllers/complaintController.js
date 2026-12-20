@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const Complaint = require('../models/Complaint');
 const cloudinaryService = require('../config/cloudinary');
+const aiService = require('../services/aiService');
+const routingService = require('../services/routingService');
+const priorityService = require('../services/priorityService');
+const streetViewService = require('../services/streetViewService');
 
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 const DUPLICATE_RADIUS_METERS = 100;
@@ -154,7 +158,8 @@ const createComplaint = async (req, res) => {
       });
     }
 
-    // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS before uploading to Cloudinary
+    // Check for potential duplicate complaints within DUPLICATE_RADIUS_METERS.
+    // Matching complaints flag the new report for review instead of blocking submission.
     const duplicateQuery = {
       status: { $in: ACTIVE_STATUSES },
       location: {
@@ -175,13 +180,15 @@ const createComplaint = async (req, res) => {
     const potentialDuplicates = await Complaint.find(duplicateQuery)
       .select('_id category status description location createdAt');
 
-    if (potentialDuplicates.length > 0) {
-      return res.status(200).json({
-        isDuplicate: true,
-        message: 'Potential duplicate complaints found',
-        matches: potentialDuplicates,
-      });
-    }
+    const hasPotentialDuplicates = Array.isArray(potentialDuplicates) && potentialDuplicates.length > 0;
+    const duplicateCheckData = hasPotentialDuplicates
+      ? {
+          isDuplicate: true,
+          duplicateOf: potentialDuplicates[0]._id,
+        }
+      : {
+          isDuplicate: false,
+        };
 
     // Upload validated image buffer to Cloudinary
     let uploadResult;
@@ -193,12 +200,84 @@ const createComplaint = async (req, res) => {
       });
     }
 
+    // Run non-blocking AI civic issue analysis on the uploaded image buffer
+    let aiResult = null;
+    if (req.file && Buffer.isBuffer(req.file.buffer) && req.file.buffer.length > 0) {
+      try {
+        aiResult = await aiService.detectCivicIssue(req.file.buffer, {
+          mimeType: req.file.mimetype,
+          filename: req.file.originalname,
+        });
+      } catch {
+        aiResult = null;
+      }
+    }
+
+    let aiDetectionData;
+    let aiSeverityValue;
+    if (aiResult && aiResult.available === true && aiResult.supportsCivicDetection === true) {
+      aiDetectionData = {
+        detectedObject: aiResult.primaryIssue || undefined,
+        primaryIssue: aiResult.primaryIssue || undefined,
+        suggestedCategory: aiResult.mappedCategory || undefined,
+        confidence: typeof aiResult.confidence === 'number' ? aiResult.confidence : undefined,
+        detections: Array.isArray(aiResult.detections) ? aiResult.detections : [],
+        severityScore: typeof aiResult.severityScore === 'number' ? aiResult.severityScore : undefined,
+        severityExplanation: aiResult.severityExplanation || undefined,
+        modelVersion: aiResult.modelVersion || undefined,
+        supportsCivicDetection: true,
+        analyzedAt: new Date(),
+      };
+      if (aiResult.aiSeverity) {
+        aiSeverityValue = aiResult.aiSeverity;
+      }
+    }
+
+    // Compute deterministic department, ward, and zone routing (non-blocking)
+    let routing = {
+      department: routingService.DEFAULT_DEPARTMENT,
+      ward: routingService.UNASSIGNED_VALUE,
+      zone: routingService.UNASSIGNED_VALUE,
+    };
+    try {
+      routing = routingService.routeComplaint({
+        category: trimmedCategory,
+        latitude,
+        longitude,
+      });
+    } catch {
+      // Routing failure must never prevent complaint submission
+    }
+
+    // Compute deterministic priority score (non-blocking)
+    let priority = {
+      priorityScore: priorityService.NEUTRAL_SEVERITY_SCORE,
+      priorityLevel: 'Medium',
+    };
+    try {
+      priority = priorityService.calculatePriority({
+        aiSeverity: aiSeverityValue,
+        supportCount: 0,
+        createdAt: new Date(),
+        status: 'Reported',
+      });
+    } catch {
+      // Priority calculation failure must never prevent complaint submission
+    }
+
     // Create complaint document with strictly server-controlled fields
+    // Citizen's selected category is preserved; AI mapping is stored only as suggestedCategory
     const complaint = new Complaint({
       citizen: citizenId,
       description: description.trim(),
       category: trimmedCategory,
       severity: severity || undefined,
+      department: routing.department,
+      ward: routing.ward,
+      zone: routing.zone,
+      priorityScore: priority.priorityScore,
+      priorityLevel: priority.priorityLevel,
+      priorityUpdatedAt: new Date(),
       imageUrl: uploadResult.secureUrl,
       imageMetadata: {
         publicId: uploadResult.publicId,
@@ -213,12 +292,19 @@ const createComplaint = async (req, res) => {
         type: 'Point',
         coordinates: [longitude, latitude],
       },
+      duplicateCheck: duplicateCheckData,
+      ...(aiDetectionData ? { aiDetection: aiDetectionData } : {}),
+      ...(aiSeverityValue ? { aiSeverity: aiSeverityValue } : {}),
     });
 
     try {
       const savedComplaint = await complaint.save();
       return res.status(201).json({
-        message: 'Complaint created successfully',
+        message: hasPotentialDuplicates
+          ? 'Complaint created and flagged for duplicate review'
+          : 'Complaint created successfully',
+        isDuplicateFlagged: hasPotentialDuplicates,
+        potentialDuplicates: hasPotentialDuplicates ? potentialDuplicates : [],
         complaint: savedComplaint,
       });
     } catch {
@@ -324,7 +410,7 @@ const getOfficerComplaints = async (req, res) => {
       });
     }
 
-    const complaints = await Complaint.find().sort({ createdAt: -1 });
+    const complaints = await Complaint.find().sort({ priorityScore: -1, createdAt: 1 });
 
     return res.status(200).json(complaints);
   } catch (error) {
@@ -593,15 +679,309 @@ const resolveComplaint = async (req, res) => {
   }
 };
 
+/**
+ * Allow an authenticated citizen to support an existing complaint once
+ * Access: Private (Citizen only)
+ */
+const supportComplaint = async (req, res) => {
+  try {
+    const citizenId = req.user && req.user.userId;
+    if (!citizenId) {
+      return res.status(401).json({
+        message: 'Not authorized, citizen identification missing',
+      });
+    }
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    if (complaint.citizen && String(complaint.citizen) === String(citizenId)) {
+      return res.status(400).json({
+        message: 'You cannot support your own complaint',
+      });
+    }
+
+    const existingSupporters = Array.isArray(complaint.supporters) ? complaint.supporters : [];
+    if (existingSupporters.some((supId) => String(supId) === String(citizenId))) {
+      return res.status(409).json({
+        message: 'You have already supported this complaint',
+      });
+    }
+
+    complaint.supporters = [...existingSupporters, citizenId];
+    const currentCount =
+      typeof complaint.supportCount === 'number' ? complaint.supportCount : existingSupporters.length;
+    complaint.supportCount = currentCount + 1;
+
+    try {
+      const recalculated = priorityService.calculatePriority(complaint);
+      complaint.priorityScore = recalculated.priorityScore;
+      complaint.priorityLevel = recalculated.priorityLevel;
+      complaint.priorityUpdatedAt = new Date();
+    } catch {
+      // Priority recalculation failure must not block support operation
+    }
+
+    await complaint.save();
+
+    return res.status(200).json({
+      message: 'Complaint supported successfully',
+      complaintId: complaint._id,
+      supportCount: complaint.supportCount,
+      priorityScore: complaint.priorityScore,
+      priorityLevel: complaint.priorityLevel,
+      supportedByCurrentUser: true,
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while supporting the complaint',
+    });
+  }
+};
+
+/**
+ * Check Google Street View 360° imagery availability for a complaint's coordinates.
+ * Stores metadata on complaint.locationVerification without auto-verifying status.
+ * Access: Private (Officer only)
+ */
+const checkComplaintStreetView = async (req, res) => {
+  try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({
+        message: 'Not authorized, officer identification missing',
+      });
+    }
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    const coords = complaint.location && Array.isArray(complaint.location.coordinates)
+      ? complaint.location.coordinates
+      : [];
+    const longitude = typeof coords[0] === 'number' ? coords[0] : NaN;
+    const latitude = typeof coords[1] === 'number' ? coords[1] : NaN;
+
+    if (!streetViewService.isValidCoordinates(latitude, longitude)) {
+      return res.status(400).json({
+        message: 'Complaint does not have valid coordinates for Street View lookup',
+      });
+    }
+
+    const result = await streetViewService.checkStreetViewAvailability(latitude, longitude);
+    const checkedAt = new Date();
+    const existingVerified = Boolean(
+      complaint.locationVerification && complaint.locationVerification.verified === true
+    );
+
+    complaint.locationVerification = {
+      verified: existingVerified,
+      status: result.status,
+      source: result.source,
+      imageryDate: result.imageryDate || undefined,
+      panoId: result.panoId || undefined,
+      referenceUrl: result.referenceUrl || undefined,
+      note: result.note,
+      checkedAt,
+    };
+
+    await complaint.save();
+
+    return res.status(200).json({
+      complaintId: complaint._id,
+      status: result.status,
+      available: result.available,
+      imageryDate: result.imageryDate || null,
+      referenceUrl: result.referenceUrl || null,
+      officerImageProxyUrl: result.available ? `/api/complaints/${complaint._id}/street-view/image` : null,
+      note: result.note,
+      error: result.error || null,
+      locationVerification: complaint.locationVerification,
+      complaintStatus: complaint.status,
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while checking Street View availability',
+    });
+  }
+};
+
+/**
+ * Stream Street View Static image bytes for authorized officer review
+ * without exposing GOOGLE_MAPS_API_KEY to the client.
+ * Access: Private (Officer only)
+ */
+const getComplaintStreetViewImage = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid complaint ID format' });
+    }
+
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({ message: 'Complaint not found' });
+    }
+
+    const coords = complaint.location && Array.isArray(complaint.location.coordinates)
+      ? complaint.location.coordinates
+      : [];
+    const longitude = typeof coords[0] === 'number' ? coords[0] : NaN;
+    const latitude = typeof coords[1] === 'number' ? coords[1] : NaN;
+
+    const imageResult = await streetViewService.fetchStreetViewImageBuffer(latitude, longitude);
+    if (!imageResult.ok) {
+      return res.status(imageResult.statusCode).json({ message: imageResult.error });
+    }
+
+    res.setHeader('Content-Type', imageResult.contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(imageResult.buffer);
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving Street View imagery',
+    });
+  }
+};
+
+/**
+ * Retrieve paginated community complaints submitted by other citizens
+ * Excludes own complaints and private citizen/location details.
+ * Access: Private (Citizen only)
+ */
+const getCommunityComplaints = async (req, res) => {
+  try {
+    const citizenId = req.user && req.user.userId;
+    if (!citizenId) {
+      return res.status(401).json({
+        message: 'Not authorized, citizen identification missing',
+      });
+    }
+
+    const { page: rawPage = '1', limit: rawLimit = '10', category, status } = req.query || {};
+    const page = Number(rawPage);
+    const limit = Number(rawLimit);
+    if (!Number.isInteger(page) || page < 1) {
+      return res.status(400).json({ message: 'Page must be a positive integer' });
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      return res.status(400).json({ message: 'Limit must be an integer between 1 and 50' });
+    }
+
+    const ALLOWED_STATUSES = ['Reported', 'Verified', 'Assigned', 'In Progress', 'Resolved'];
+    const filter = {
+      citizen: { $ne: citizenId },
+    };
+
+    if (status) {
+      if (!ALLOWED_STATUSES.includes(status)) {
+        return res.status(400).json({ message: 'Invalid status filter' });
+      }
+      filter.status = status;
+    } else {
+      filter.status = { $in: ACTIVE_STATUSES };
+    }
+
+    if (typeof category === 'string' && category.trim()) {
+      filter.category = category.trim();
+    }
+
+    const skip = (page - 1) * limit;
+    const [rows, total] = await Promise.all([
+      Complaint.find(filter)
+        .select(
+          '_id category description imageUrl status priorityLevel priorityScore department ward zone supportCount supporters duplicateCheck createdAt'
+        )
+        .sort({ priorityScore: -1, createdAt: 1 })
+        .skip(skip)
+        .limit(limit),
+      Complaint.countDocuments(filter),
+    ]);
+
+    const complaints = (Array.isArray(rows) ? rows : []).map((doc) => {
+      const obj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
+      const supporters = Array.isArray(obj.supporters) ? obj.supporters : [];
+      const supportedByCurrentUser = supporters.some(
+        (supId) => String(supId) === String(citizenId)
+      );
+      return {
+        _id: obj._id,
+        category: obj.category || 'General Civic',
+        description: obj.description,
+        imageUrl: obj.imageUrl || null,
+        status: obj.status || 'Reported',
+        priorityLevel: obj.priorityLevel || 'Medium',
+        priorityScore: typeof obj.priorityScore === 'number' ? obj.priorityScore : 0,
+        department: obj.department || 'General Municipal Department',
+        ward: obj.ward || 'Unassigned',
+        zone: obj.zone || 'Unassigned',
+        supportCount: typeof obj.supportCount === 'number' ? obj.supportCount : 0,
+        duplicateCheck: obj.duplicateCheck
+          ? {
+              isDuplicate: Boolean(obj.duplicateCheck.isDuplicate),
+              duplicateOf: obj.duplicateCheck.duplicateOf || null,
+            }
+          : { isDuplicate: false, duplicateOf: null },
+        createdAt: obj.createdAt,
+        supportedByCurrentUser,
+      };
+    });
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    return res.status(200).json({
+      complaints,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPrevPage: page > 1,
+      },
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving community complaints',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
+  getCommunityComplaints,
   getComplaintById,
   getOfficerComplaints,
   verifyComplaint,
   assignComplaint,
   startComplaint,
   resolveComplaint,
+  supportComplaint,
+  checkComplaintStreetView,
+  getComplaintStreetViewImage,
 };
 
 

@@ -82,8 +82,44 @@ const complaintSchema = new mongoose.Schema(
       detectedObject: {
         type: String,
       },
+      primaryIssue: {
+        type: String,
+      },
+      suggestedCategory: {
+        type: String,
+      },
       confidence: {
         type: Number,
+      },
+      detections: [
+        {
+          className: {
+            type: String,
+          },
+          confidence: {
+            type: Number,
+          },
+          bbox: [
+            {
+              type: Number,
+            },
+          ],
+        },
+      ],
+      severityScore: {
+        type: Number,
+      },
+      severityExplanation: {
+        type: String,
+      },
+      modelVersion: {
+        type: String,
+      },
+      supportsCivicDetection: {
+        type: Boolean,
+      },
+      analyzedAt: {
+        type: Date,
       },
     },
     aiSeverity: {
@@ -102,11 +138,54 @@ const complaintSchema = new mongoose.Schema(
         type: Number,
       },
     },
+    supportCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    supporters: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
+    priorityScore: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+      index: true,
+    },
+    priorityLevel: {
+      type: String,
+      enum: ['Low', 'Medium', 'High', 'Critical'],
+      default: 'Medium',
+    },
+    priorityUpdatedAt: {
+      type: Date,
+    },
     locationVerification: {
       verified: {
         type: Boolean,
       },
+      status: {
+        type: String,
+        enum: ['not_checked', 'available', 'unavailable', 'error'],
+        default: 'not_checked',
+      },
       source: {
+        type: String,
+      },
+      imageryDate: {
+        type: String,
+      },
+      panoId: {
+        type: String,
+      },
+      referenceUrl: {
+        type: String,
+      },
+      note: {
         type: String,
       },
       checkedAt: {
@@ -116,14 +195,17 @@ const complaintSchema = new mongoose.Schema(
     department: {
       type: String,
       trim: true,
+      index: true,
     },
     zone: {
       type: String,
       trim: true,
+      index: true,
     },
     ward: {
       type: String,
       trim: true,
+      index: true,
     },
     verifiedBy: {
       type: mongoose.Schema.Types.ObjectId,

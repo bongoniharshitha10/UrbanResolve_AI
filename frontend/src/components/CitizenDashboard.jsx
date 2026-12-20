@@ -1,7 +1,18 @@
-import React, { useState, useEffect } from 'react';
-import { getMyComplaints } from '../services/api';
+import React, { useState, useEffect, useCallback } from 'react';
+import { getMyComplaints, getCommunityComplaints, supportComplaint } from '../services/api';
 import ComplaintLifecycleTracker from './ComplaintLifecycleTracker';
 import ComplaintPhotoThumbnail from './ComplaintPhotoThumbnail';
+import ComplaintAiInsights from './ComplaintAiInsights';
+
+const COMMUNITY_CATEGORIES = [
+  'Roads & Footpaths',
+  'Garbage & Solid Waste',
+  'Street Lighting',
+  'Drainage & Water Supply',
+  'Traffic & Signage',
+  'Parks & Public Spaces',
+  'Other',
+];
 
 export default function CitizenDashboard({
   user,
@@ -15,6 +26,51 @@ export default function CitizenDashboard({
   const [filterStatus, setFilterStatus] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedId, setExpandedId] = useState(null);
+  const [supportingId, setSupportingId] = useState(null);
+  const [supportFeedback, setSupportFeedback] = useState(null);
+
+  // Community feed state (complaints submitted by other citizens)
+  const [communityComplaints, setCommunityComplaints] = useState([]);
+  const [communityLoading, setCommunityLoading] = useState(false);
+  const [communityError, setCommunityError] = useState(null);
+  const [communityCategory, setCommunityCategory] = useState('');
+  const [communityPage, setCommunityPage] = useState(1);
+  const [communityPagination, setCommunityPagination] = useState({
+    page: 1,
+    limit: 6,
+    total: 0,
+    totalPages: 1,
+    hasNextPage: false,
+    hasPrevPage: false,
+  });
+
+  const loadCommunityFeed = useCallback(async () => {
+    if (!user || user.role !== 'citizen') {
+      setCommunityComplaints([]);
+      return;
+    }
+    setCommunityLoading(true);
+    setCommunityError(null);
+    try {
+      const res = await getCommunityComplaints({
+        page: communityPage,
+        limit: 6,
+        category: communityCategory,
+      });
+      setCommunityComplaints(Array.isArray(res?.complaints) ? res.complaints : []);
+      if (res?.pagination) {
+        setCommunityPagination(res.pagination);
+      }
+    } catch (err) {
+      setCommunityError(err.message || 'Failed to load community complaints.');
+    } finally {
+      setCommunityLoading(false);
+    }
+  }, [user, communityPage, communityCategory]);
+
+  useEffect(() => {
+    loadCommunityFeed();
+  }, [loadCommunityFeed]);
 
   // Load complaints from backend
   const loadComplaints = async () => {
@@ -64,6 +120,62 @@ export default function CitizenDashboard({
 
   const toggleExpand = (id) => {
     setExpandedId((prev) => (prev === id ? null : id));
+  };
+
+  const handleSupport = async (complaintId) => {
+    setSupportingId(complaintId);
+    setSupportFeedback(null);
+    try {
+      const res = await supportComplaint(complaintId);
+      const userId = user?.id || user?._id;
+      setComplaints((prev) =>
+        prev.map((c) => {
+          if (c._id !== complaintId) return c;
+          const existingSupporters = Array.isArray(c.supporters) ? c.supporters : [];
+          const nextSupporters =
+            userId && !existingSupporters.some((id) => String(id) === String(userId))
+              ? [...existingSupporters, userId]
+              : existingSupporters;
+          return {
+            ...c,
+            supportCount:
+              typeof res?.supportCount === 'number' ? res.supportCount : (c.supportCount || 0) + 1,
+            priorityScore:
+              typeof res?.priorityScore === 'number' ? res.priorityScore : c.priorityScore,
+            priorityLevel: res?.priorityLevel || c.priorityLevel,
+            supporters: nextSupporters,
+          };
+        })
+      );
+      setCommunityComplaints((prev) =>
+        prev.map((c) =>
+          c._id === complaintId
+            ? {
+                ...c,
+                supportCount:
+                  typeof res?.supportCount === 'number' ? res.supportCount : (c.supportCount || 0) + 1,
+                priorityScore:
+                  typeof res?.priorityScore === 'number' ? res.priorityScore : c.priorityScore,
+                priorityLevel: res?.priorityLevel || c.priorityLevel,
+                supportedByCurrentUser: true,
+              }
+            : c
+        )
+      );
+      setSupportFeedback({
+        type: 'success',
+        message: 'Support recorded for this complaint.',
+      });
+    } catch (err) {
+      let msg = err.message || 'Unable to support complaint.';
+      if (err.status === 401) msg = 'Please sign in to support complaints.';
+      else if (err.status === 403) msg = 'Only citizen accounts can support complaints.';
+      else if (err.status === 404) msg = 'Complaint not found.';
+      else if (err.status === 409) msg = 'You have already supported this complaint.';
+      setSupportFeedback({ type: 'error', message: msg });
+    } finally {
+      setSupportingId(null);
+    }
   };
 
   // If user is not logged in, show introductory portal banner
@@ -217,6 +329,13 @@ export default function CitizenDashboard({
       </div>
 
       {/* Filter and Search Bar */}
+      {supportFeedback && (
+        <div className={`auth-alert ${supportFeedback.type === 'success' ? 'success' : 'error'}`}>
+          <span className="alert-icon">{supportFeedback.type === 'success' ? '✅' : '⚠️'}</span>
+          <span>{supportFeedback.message}</span>
+        </div>
+      )}
+
       <div className="complaint-controls-bar">
         <div className="search-box">
           <span className="search-icon">🔍</span>
@@ -340,6 +459,20 @@ export default function CitizenDashboard({
                         {item.severity} Priority
                       </span>
                     )}
+                    {item.priorityLevel && (
+                      <span className={`severity-pill severity-${item.priorityLevel.toLowerCase()}`}>
+                        Queue Priority: {item.priorityLevel}
+                        {typeof item.priorityScore === 'number' ? ` (${item.priorityScore})` : ''}
+                      </span>
+                    )}
+                    {item.duplicateCheck?.isDuplicate && (
+                      <span className="duplicate-flag-pill">
+                        Possible Duplicate
+                        {item.duplicateCheck.duplicateOf
+                          ? ` of #${String(item.duplicateCheck.duplicateOf).slice(-6)}`
+                          : ''}
+                      </span>
+                    )}
                     <span className={`status-pill status-${statusKey}`}>
                       {item.status}
                     </span>
@@ -384,6 +517,11 @@ export default function CitizenDashboard({
                       <span className="meta-icon">🆔</span>
                       <span className="meta-text">#{item._id.slice(-6)}</span>
                     </div>
+
+                    <div className="meta-pill">
+                      <span className="meta-icon">👍</span>
+                      <span className="meta-text">Support: {item.supportCount ?? 0}</span>
+                    </div>
                   </div>
 
                   {item.imageUrl && (
@@ -392,6 +530,8 @@ export default function CitizenDashboard({
                       alt={`Photograph for ${item.category || 'civic'} complaint`}
                     />
                   )}
+
+                  <ComplaintAiInsights complaint={item} role="citizen" />
                 </div>
 
                 {/* 5-Stage Visual Lifecycle Tracker */}
@@ -400,7 +540,41 @@ export default function CitizenDashboard({
                 </div>
 
                 {/* Expandable audit details */}
-                <div className="complaint-footer">
+                <div className="complaint-footer citizen-card-footer">
+                  {(() => {
+                    const userId = user?.id || user?._id;
+                    const isOwner = Boolean(userId && item.citizen && String(item.citizen) === String(userId));
+                    const alreadySupported = Boolean(
+                      userId &&
+                        Array.isArray(item.supporters) &&
+                        item.supporters.some((supId) => String(supId) === String(userId))
+                    );
+                    const isBusy = supportingId === item._id;
+                    const disabled = isOwner || alreadySupported || isBusy;
+                    let btnLabel = `👍 Support (${item.supportCount ?? 0})`;
+                    if (isBusy) btnLabel = 'Supporting...';
+                    else if (isOwner) btnLabel = `👍 Own Report (${item.supportCount ?? 0})`;
+                    else if (alreadySupported) btnLabel = `👍 Supported (${item.supportCount ?? 0})`;
+
+                    return (
+                      <button
+                        type="button"
+                        className="btn-secondary support-action-btn"
+                        disabled={disabled}
+                        onClick={() => handleSupport(item._id)}
+                        title={
+                          isOwner
+                            ? 'You cannot support your own complaint'
+                            : alreadySupported
+                              ? 'You have already supported this complaint'
+                              : 'Support this complaint'
+                        }
+                      >
+                        {btnLabel}
+                      </button>
+                    );
+                  })()}
+
                   <button
                     type="button"
                     className="expand-details-btn"
@@ -479,6 +653,174 @@ export default function CitizenDashboard({
             );
           })}
         </div>
+      )}
+
+      {/* Community Complaints Section (Other Citizens' Reports) */}
+      {user.role === 'citizen' && (
+        <section className="community-feed-section" aria-label="Community Complaints">
+          <div className="community-feed-header">
+            <div>
+              <h3>Community Complaints</h3>
+              <p className="admin-muted">
+                Discover active civic issues reported by other citizens and add your support to help prioritize urgent repairs.
+              </p>
+            </div>
+
+            <div className="community-feed-controls">
+              <select
+                value={communityCategory}
+                onChange={(e) => {
+                  setCommunityCategory(e.target.value);
+                  setCommunityPage(1);
+                }}
+                aria-label="Filter community complaints by category"
+              >
+                <option value="">All Categories</option>
+                {COMMUNITY_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                className="btn-secondary refresh-btn"
+                onClick={loadCommunityFeed}
+                disabled={communityLoading}
+              >
+                {communityLoading ? <span className="spinner-small"></span> : '🔄 Refresh Feed'}
+              </button>
+            </div>
+          </div>
+
+          {communityError && (
+            <div className="auth-alert error">
+              <span className="alert-icon">⚠️</span>
+              <span>{communityError}</span>
+            </div>
+          )}
+
+          {communityLoading ? (
+            <div className="loading-state">
+              <span className="spinner-small"></span>
+              <p>Loading community complaints...</p>
+            </div>
+          ) : !communityError && communityComplaints.length === 0 ? (
+            <div className="empty-complaints-card">
+              <div className="empty-icon">🏘️</div>
+              <h3>No Community Complaints Found</h3>
+              <p>
+                {communityCategory
+                  ? `No active community reports in "${communityCategory}".`
+                  : 'There are currently no active reports from other citizens.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="complaints-list">
+                {communityComplaints.map((c) => {
+                  const cStatusKey = (c.status || 'Reported').toLowerCase().replace(/\s+/g, '-');
+                  const cPrio = c.priorityLevel || 'Medium';
+                  const isBusy = supportingId === c._id;
+                  const alreadySupported = Boolean(c.supportedByCurrentUser);
+
+                  return (
+                    <div key={c._id} className="complaint-card">
+                      <div className="complaint-header">
+                        <div className="complaint-title-meta">
+                          <span className="category-pill">{c.category || 'General Civic'}</span>
+                          <span className={`severity-pill severity-${cPrio.toLowerCase()}`}>
+                            Queue Priority: {cPrio}
+                            {typeof c.priorityScore === 'number' ? ` (${c.priorityScore})` : ''}
+                          </span>
+                          {c.duplicateCheck?.isDuplicate && (
+                            <span className="duplicate-flag-pill">
+                              Possible Duplicate
+                              {c.duplicateCheck.duplicateOf
+                                ? ` of #${String(c.duplicateCheck.duplicateOf).slice(-6)}`
+                                : ''}
+                            </span>
+                          )}
+                          <span className={`status-pill status-${cStatusKey}`}>{c.status}</span>
+                        </div>
+
+                        <div className="complaint-date">
+                          📅 {c.createdAt ? new Date(c.createdAt).toLocaleDateString() : 'N/A'}
+                        </div>
+                      </div>
+
+                      <div className="complaint-body">
+                        <p className="complaint-description">{c.description}</p>
+
+                        <div className="complaint-meta-grid">
+                          <div className="meta-pill">
+                            <span className="meta-icon">🏛️</span>
+                            <span className="meta-text">{c.department || 'General Municipal Department'}</span>
+                          </div>
+                          <div className="meta-pill">
+                            <span className="meta-icon">🗺️</span>
+                            <span className="meta-text">
+                              {c.ward || 'Unassigned'} / {c.zone || 'Unassigned'}
+                            </span>
+                          </div>
+                          <div className="meta-pill">
+                            <span className="meta-icon">👍</span>
+                            <span className="meta-text">Support: {c.supportCount ?? 0}</span>
+                          </div>
+                        </div>
+
+                        {c.imageUrl && (
+                          <ComplaintPhotoThumbnail
+                            imageUrl={c.imageUrl}
+                            alt={`Community photograph for ${c.category || 'civic'} issue`}
+                          />
+                        )}
+                      </div>
+
+                      <div className="complaint-footer citizen-card-footer">
+                        <button
+                          type="button"
+                          className="btn-secondary support-action-btn"
+                          disabled={alreadySupported || isBusy}
+                          onClick={() => handleSupport(c._id)}
+                        >
+                          {isBusy
+                            ? 'Supporting...'
+                            : alreadySupported
+                              ? `👍 Supported (${c.supportCount ?? 0})`
+                              : `👍 Support (${c.supportCount ?? 0})`}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="admin-pagination-bar">
+                <span className="admin-muted">
+                  Page {communityPagination.page} of {communityPagination.totalPages} ({communityPagination.total} total)
+                </span>
+                <div className="admin-pagination-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!communityPagination.hasPrevPage || communityLoading}
+                    onClick={() => setCommunityPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!communityPagination.hasNextPage || communityLoading}
+                    onClick={() => setCommunityPage((p) => p + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
       )}
     </div>
   );

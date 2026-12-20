@@ -336,32 +336,46 @@ describe('Phase B: Complaint Multipart Image Upload & Cloudinary Integration', (
     assert.match(res.data.message, /error occurred while creating/i);
   });
 
-  it('runs duplicate detection before uploading to Cloudinary and skips upload on match', async () => {
+  it('flags nearby duplicate complaint for review while still uploading and saving', async () => {
     let uploadCalled = false;
+    const existingId = new mongoose.Types.ObjectId().toString();
     Complaint.find = () => ({
       select: () =>
         Promise.resolve([
           {
-            _id: new mongoose.Types.ObjectId().toString(),
+            _id: existingId,
             category: 'Roads & Footpaths',
             status: 'Reported',
             description: 'Existing pothole nearby',
           },
         ]),
     });
+    Complaint.prototype.save = async function () {
+      return this;
+    };
 
     cloudinaryService.uploadComplaintImage = async () => {
       uploadCalled = true;
-      throw new Error('Should not upload when duplicate detected');
+      return {
+        secureUrl: 'https://res.cloudinary.com/demo/image/upload/urbanresolve/complaints/dup.jpg',
+        publicId: 'urbanresolve/complaints/dup123',
+        format: 'jpg',
+        width: 640,
+        height: 480,
+        bytes: 12,
+        uploadedAt: new Date(),
+      };
     };
 
     const form = buildComplaintForm({ buffer: VALID_JPEG_BUFFER });
     const res = await dispatchMultipart(app, { token: citizenToken, formData: form });
 
-    assert.equal(res.status, 200);
-    assert.equal(res.data.isDuplicate, true);
-    assert.equal(res.data.matches.length, 1);
-    assert.equal(uploadCalled, false);
+    assert.equal(res.status, 201);
+    assert.equal(res.data.isDuplicateFlagged, true);
+    assert.equal(res.data.potentialDuplicates.length, 1);
+    assert.equal(res.data.complaint.duplicateCheck.isDuplicate, true);
+    assert.equal(String(res.data.complaint.duplicateCheck.duplicateOf), existingId);
+    assert.equal(uploadCalled, true);
   });
 
   it('rejects unauthenticated and non-citizen roles (officer and admin)', async () => {

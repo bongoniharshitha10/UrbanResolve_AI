@@ -134,6 +134,23 @@ export async function getMyComplaints() {
 }
 
 /**
+ * Fetch paginated community complaints submitted by other citizens
+ * Access: Private (Citizen only)
+ */
+export async function getCommunityComplaints(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      query.set(key, String(value).trim());
+    }
+  });
+  const qs = query.toString();
+  return request(`/complaints/community${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+  });
+}
+
+/**
  * Fetch a specific complaint by ID
  * @param {string} id
  */
@@ -211,6 +228,77 @@ export async function resolveComplaint(id, payload = {}) {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+/**
+ * Fetch city-wide analytics summary and breakdowns
+ * Access: Private (Admin only)
+ */
+export async function getAdminAnalytics() {
+  return request('/admin/analytics', {
+    method: 'GET',
+  });
+}
+
+/**
+ * Fetch paginated, filtered complaints for admin monitoring
+ * Access: Private (Admin only)
+ */
+export async function getAdminComplaints(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      query.set(key, String(value).trim());
+    }
+  });
+  const qs = query.toString();
+  return request(`/admin/complaints${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+  });
+}
+
+/**
+ * Support an existing complaint as an authenticated citizen
+ * Access: Private (Citizen only)
+ * @param {string} id - Complaint ObjectId
+ */
+export async function supportComplaint(id) {
+  return request(`/complaints/${id}/support`, {
+    method: 'POST',
+  });
+}
+
+/**
+ * Check Google Street View 360° availability for a complaint
+ * Access: Private (Officer only)
+ * @param {string} id - Complaint ObjectId
+ */
+export async function checkComplaintStreetView(id) {
+  return request(`/complaints/${id}/street-view`, {
+    method: 'GET',
+  });
+}
+
+/**
+ * Fetch authenticated Street View proxy image as a Blob object URL
+ * so JWT Authorization header is sent without exposing any API key.
+ * @param {string} proxyPath - e.g. /api/complaints/:id/street-view/image
+ */
+export async function fetchOfficerStreetViewImageUrl(proxyPath) {
+  const token = getAuthToken();
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  let response;
+  try {
+    response = await fetch(proxyPath, { method: 'GET', headers });
+  } catch {
+    response = await fetch(`http://localhost:5000${proxyPath}`, { method: 'GET', headers });
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new Error(data?.message || `Unable to load Street View image (HTTP ${response.status})`);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
 }
 
 

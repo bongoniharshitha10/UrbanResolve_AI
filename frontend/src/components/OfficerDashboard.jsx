@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { getOfficerQueue, verifyComplaint, startComplaint } from '../services/api';
+import {
+  getOfficerQueue,
+  verifyComplaint,
+  startComplaint,
+  checkComplaintStreetView,
+  fetchOfficerStreetViewImageUrl,
+} from '../services/api';
 import ComplaintLifecycleTracker from './ComplaintLifecycleTracker';
 import ComplaintPhotoThumbnail from './ComplaintPhotoThumbnail';
+import ComplaintAiInsights from './ComplaintAiInsights';
 import AssignStaffModal from './AssignStaffModal';
 import ResolveComplaintModal from './ResolveComplaintModal';
 
@@ -22,6 +29,8 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
   const [startingId, setStartingId] = useState(null);
   const [assigningComplaint, setAssigningComplaint] = useState(null);
   const [resolvingComplaint, setResolvingComplaint] = useState(null);
+  const [streetViewById, setStreetViewById] = useState({});
+  const [streetViewLoadingId, setStreetViewLoadingId] = useState(null);
 
   const isOfficer = user && user.role === 'officer';
 
@@ -47,6 +56,56 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
       loadQueue();
     }
   }, [user]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(streetViewById).forEach((entry) => {
+        if (entry?.imageObjectUrl) {
+          URL.revokeObjectURL(entry.imageObjectUrl);
+        }
+      });
+    };
+  }, [streetViewById]);
+
+  const handleCheckStreetView = async (complaintId) => {
+    setStreetViewLoadingId(complaintId);
+    try {
+      const meta = await checkComplaintStreetView(complaintId);
+      let imageObjectUrl = null;
+      let imageError = null;
+      if (meta?.available && meta?.officerImageProxyUrl) {
+        try {
+          imageObjectUrl = await fetchOfficerStreetViewImageUrl(meta.officerImageProxyUrl);
+        } catch (imgErr) {
+          imageError = imgErr.message || 'Unable to load Street View preview image.';
+        }
+      }
+      setStreetViewById((prev) => {
+        if (prev[complaintId]?.imageObjectUrl) {
+          URL.revokeObjectURL(prev[complaintId].imageObjectUrl);
+        }
+        return {
+          ...prev,
+          [complaintId]: {
+            ...meta,
+            imageObjectUrl,
+            imageError,
+          },
+        };
+      });
+    } catch (err) {
+      setStreetViewById((prev) => ({
+        ...prev,
+        [complaintId]: {
+          status: 'error',
+          available: false,
+          error: err.message || 'Unable to check Street View availability.',
+        },
+      }));
+    } finally {
+      setStreetViewLoadingId(null);
+    }
+  };
 
   // Handle Verify Action (Reported -> Verified)
   const handleVerify = async (complaintId) => {
@@ -428,6 +487,20 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                         {item.severity} Priority
                       </span>
                     )}
+                    {item.priorityLevel && (
+                      <span className={`severity-pill severity-${item.priorityLevel.toLowerCase()}`}>
+                        Queue Priority: {item.priorityLevel}
+                        {typeof item.priorityScore === 'number' ? ` (${item.priorityScore})` : ''}
+                      </span>
+                    )}
+                    {item.duplicateCheck?.isDuplicate && (
+                      <span className="duplicate-flag-pill">
+                        Possible Duplicate
+                        {item.duplicateCheck.duplicateOf
+                          ? ` of #${String(item.duplicateCheck.duplicateOf).slice(-6)}`
+                          : ''}
+                      </span>
+                    )}
                     <span className={`status-pill status-${statusKey}`}>
                       {item.status}
                     </span>
@@ -461,6 +534,11 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                       <span className="meta-text">Ticket #{item._id.slice(-6)}</span>
                     </div>
 
+                    <div className="meta-pill">
+                      <span className="meta-icon">👍</span>
+                      <span className="meta-text">Support: {item.supportCount ?? 0}</span>
+                    </div>
+
                     {item.citizen && (
                       <div className="meta-pill">
                         <span className="meta-icon">👤</span>
@@ -487,6 +565,55 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                       alt={`Citizen photograph for ticket #${item._id.slice(-6)}`}
                     />
                   )}
+
+                  <ComplaintAiInsights complaint={item} role="officer" />
+
+                  {/* Officer Street View 360° Reference Panel */}
+                  {(streetViewById[item._id] || item.locationVerification?.status !== 'not_checked') &&
+                    streetViewById[item._id] && (
+                      <div className="street-view-panel">
+                        <div className="street-view-header">
+                          <strong>🌐 Street View 360° Reference</strong>
+                          <span className="admin-muted">
+                            Status: {streetViewById[item._id].status}
+                            {streetViewById[item._id].imageryDate
+                              ? ` • Imagery Date: ${streetViewById[item._id].imageryDate}`
+                              : ''}
+                          </span>
+                        </div>
+
+                        {streetViewById[item._id].available && streetViewById[item._id].imageObjectUrl && (
+                          <img
+                            src={streetViewById[item._id].imageObjectUrl}
+                            alt={`Street View reference for ticket #${item._id.slice(-6)}`}
+                            className="street-view-preview-img"
+                          />
+                        )}
+
+                        {streetViewById[item._id].error && (
+                          <p className="street-view-error">{streetViewById[item._id].error}</p>
+                        )}
+                        {streetViewById[item._id].imageError && (
+                          <p className="street-view-error">{streetViewById[item._id].imageError}</p>
+                        )}
+
+                        <p className="street-view-disclaimer">
+                          {streetViewById[item._id].note ||
+                            'Street View imagery may be historical and is reference material only; it does not prove a complaint is genuine.'}
+                        </p>
+
+                        {streetViewById[item._id].referenceUrl && (
+                          <a
+                            href={streetViewById[item._id].referenceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="meta-pill link-pill"
+                          >
+                            Open Interactive 360° Panorama
+                          </a>
+                        )}
+                      </div>
+                    )}
                 </div>
 
                 {/* 5-Stage Visual Lifecycle Tracker */}
@@ -580,13 +707,24 @@ export default function OfficerDashboard({ user, onOpenAuth }) {
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    className="expand-details-btn"
-                    onClick={() => toggleExpand(item._id)}
-                  >
-                    {isExpanded ? '▲ Hide Audit Log' : '▼ View Audit Log'}
-                  </button>
+                  <div className="officer-card-right-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary street-view-btn"
+                      onClick={() => handleCheckStreetView(item._id)}
+                      disabled={streetViewLoadingId === item._id}
+                    >
+                      {streetViewLoadingId === item._id ? 'Checking...' : '🌐 Street View'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="expand-details-btn"
+                      onClick={() => toggleExpand(item._id)}
+                    >
+                      {isExpanded ? '▲ Hide Audit Log' : '▼ View Audit Log'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Expandable Audit Log Details */}

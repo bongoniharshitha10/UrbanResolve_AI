@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Navbar from './components/Navbar';
 import CitizenDashboard from './components/CitizenDashboard';
 import OfficerDashboard from './components/OfficerDashboard';
-import AdminDashboardPlaceholder from './components/AdminDashboardPlaceholder';
+import AdminDashboard from './components/AdminDashboard';
 import ReportComplaintModal from './components/ReportComplaintModal';
 import AuthModal from './components/AuthModal';
 import AIDetectionDemo from './components/AIDetectionDemo';
@@ -90,7 +90,7 @@ function App() {
           />
         )}
         {activeTab === 'admin' && (
-          <AdminDashboardPlaceholder
+          <AdminDashboard
             user={user}
             onOpenAuth={() => setIsAuthOpen(true)}
           />

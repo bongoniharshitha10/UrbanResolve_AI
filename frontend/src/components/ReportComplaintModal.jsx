@@ -199,18 +199,21 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
 
       const res = await createComplaint(payload);
 
-      // Check if backend flagged duplicate
-      if (res?.isDuplicate) {
+      // Notify parent that complaint was saved (preserving citizen category and image)
+      onSuccess(res.complaint);
+
+      // If flagged as a possible duplicate, show notice before closing without discarding report
+      if (res?.isDuplicateFlagged) {
         setDuplicateWarning({
-          message: res.message || 'Potential duplicate complaint found within 100 meters.',
-          matches: res.matches || [],
+          message:
+            res.message ||
+            'Your complaint was submitted and flagged for officer duplicate review.',
+          matches: res.potentialDuplicates || [],
         });
         setIsLoading(false);
         return;
       }
 
-      // Success
-      onSuccess(res.complaint);
       resetModalState();
       onClose();
     } catch (err) {
@@ -263,13 +266,13 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
             <div className="dup-header">
               <span className="dup-icon">⚠️</span>
               <div>
-                <strong>Duplicate Complaint Detected Nearby</strong>
+                <strong>Complaint Submitted &amp; Flagged as Possible Duplicate</strong>
                 <p>{duplicateWarning.message}</p>
               </div>
             </div>
             {duplicateWarning.matches?.length > 0 && (
               <div className="dup-matches-list">
-                <span className="dup-list-title">Existing Active Report(s) within 100m:</span>
+                <span className="dup-list-title">Nearby Active Report(s) within 100m:</span>
                 {duplicateWarning.matches.map((match) => (
                   <div key={match._id} className="dup-match-item">
                     <div className="dup-match-top">
@@ -287,8 +290,13 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
               </div>
             )}
             <p className="dup-footer-hint">
-              A report for this issue is already in the municipal pipeline. Duplicate submission has been prevented to avoid redundant crew dispatch.
+              Your complaint and photograph were saved and routed normally. A Municipal Officer will review the possible overlap.
             </p>
+            <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-primary" onClick={handleClose}>
+                Done
+              </button>
+            </div>
           </div>
         )}
 
