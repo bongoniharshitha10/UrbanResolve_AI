@@ -26,7 +26,8 @@ const getTimeoutMs = () => {
 
 const mapCivicClassToCategory = (civicClass) => {
   if (typeof civicClass !== 'string') return null;
-  return CIVIC_CLASS_TO_CATEGORY[civicClass.trim()] || null;
+  const normalized = civicClass.trim().toLowerCase().replace(/\s+/g, '_');
+  return CIVIC_CLASS_TO_CATEGORY[normalized] || null;
 };
 
 /**
@@ -39,6 +40,7 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
     return {
       available: false,
       supportsCivicDetection: false,
+      status: 'unavailable',
       error: 'Missing image buffer for AI detection',
     };
   }
@@ -64,15 +66,28 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
       return {
         available: false,
         supportsCivicDetection: false,
+        status: 'unavailable',
         error: `AI service returned HTTP ${response.status}`,
       };
     }
 
-    const data = await response.json();
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      return {
+        available: false,
+        supportsCivicDetection: false,
+        status: 'unavailable',
+        error: 'Invalid JSON response from AI service',
+      };
+    }
+
     if (!data || data.success !== true) {
       return {
         available: false,
         supportsCivicDetection: false,
+        status: 'unavailable',
         error: (data && data.error) || 'AI detection failed',
       };
     }
@@ -82,6 +97,7 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
       return {
         available: true,
         supportsCivicDetection: false,
+        status: 'unsupported_model',
         primaryIssue: null,
         mappedCategory: null,
         confidence: null,
@@ -93,11 +109,19 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
       };
     }
 
-    const primaryIssue = typeof data.primary_issue === 'string' ? data.primary_issue : null;
+    const primaryIssue = typeof data.primary_issue === 'string' && data.primary_issue.trim()
+      ? data.primary_issue.trim()
+      : null;
     const aiSeverity = ALLOWED_AI_SEVERITIES.includes(data.ai_severity) ? data.ai_severity : null;
     const detections = Array.isArray(data.detections)
       ? data.detections
-          .filter((d) => d && typeof d.class_name === 'string' && typeof d.confidence === 'number')
+          .filter(
+            (d) =>
+              d &&
+              typeof d.class_name === 'string' &&
+              typeof d.confidence === 'number' &&
+              Number.isFinite(d.confidence)
+          )
           .map((d) => ({
             className: d.class_name,
             confidence: d.confidence,
@@ -105,14 +129,23 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
           }))
       : [];
 
+    const hasDetection = Boolean(primaryIssue) || detections.length > 0;
+
     return {
       available: true,
       supportsCivicDetection: true,
+      status: hasDetection ? 'issue_detected' : 'no_issue_detected',
       primaryIssue,
       mappedCategory: mapCivicClassToCategory(primaryIssue),
-      confidence: typeof data.top_confidence === 'number' ? data.top_confidence : null,
+      confidence:
+        typeof data.top_confidence === 'number' && Number.isFinite(data.top_confidence)
+          ? data.top_confidence
+          : null,
       aiSeverity,
-      severityScore: typeof data.severity_score === 'number' ? data.severity_score : null,
+      severityScore:
+        typeof data.severity_score === 'number' && Number.isFinite(data.severity_score)
+          ? data.severity_score
+          : null,
       severityExplanation:
         typeof data.severity_explanation === 'string' ? data.severity_explanation : null,
       detections,
@@ -122,6 +155,7 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
     return {
       available: false,
       supportsCivicDetection: false,
+      status: 'unavailable',
       error: err && err.name === 'TimeoutError' ? 'AI service request timed out' : 'AI service unavailable',
     };
   }

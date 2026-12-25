@@ -1,28 +1,27 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { createComplaint } from '../services/api';
+import {
+  createComplaint,
+  precheckStreetView,
+  fetchCitizenStreetViewImageUrl,
+  precheckDuplicates,
+} from '../services/api';
 
-const CATEGORIES = [
-  'Roads & Footpaths',
-  'Garbage & Solid Waste',
-  'Street Lighting',
-  'Drainage & Water Supply',
-  'Traffic & Signage',
-  'Parks & Public Spaces',
-  'Other',
-];
-
-const SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
+const WIZARD_STEPS = [
+  { num: 1, label: 'Details & Photo' },
+  { num: 2, label: 'Location Check' },
+  { num: 3, label: 'Duplicate Check' },
+  { num: 4, label: 'Review & Submit' },
+];
+
 export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
-  const [formData, setFormData] = useState({
-    description: '',
-    category: 'Roads & Footpaths',
-    severity: 'Medium',
-    latitude: '',
-    longitude: '',
-  });
+  const [step, setStep] = useState(1);
+  const [description, setDescription] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
 
   const [selectedImage, setSelectedImage] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -30,36 +29,61 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
   const [geoLocating, setGeoLocating] = useState(false);
   const [geoMessage, setGeoMessage] = useState(null);
   const [error, setError] = useState(null);
-  const [duplicateWarning, setDuplicateWarning] = useState(null);
-  const fileInputRef = useRef(null);
 
-  // Revoke object URL on replacement or unmount
+  // Step 2: Pre-submission Street View state
+  const [svLoading, setSvLoading] = useState(false);
+  const [svData, setSvData] = useState(null);
+  const [svImageUrl, setSvImageUrl] = useState(null);
+
+  // Step 3: Pre-submission Duplicate Check state
+  const [dupLoading, setDupLoading] = useState(false);
+  const [dupData, setDupData] = useState(null);
+  const [confirmSeparateIssue, setConfirmSeparateIssue] = useState(false);
+  const [expandedMatchId, setExpandedMatchId] = useState(null);
+
+  // Step 4: Final submission race-condition duplicate prompt
+  const [finalDupPrompt, setFinalDupPrompt] = useState(null);
+  const [duplicateWarning, setDuplicateWarning] = useState(null);
+
+  const fileInputRef = useRef(null);
+  const submitLockRef = useRef(false);
+
   useEffect(() => {
     return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-      }
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (svImageUrl) URL.revokeObjectURL(svImageUrl);
+    };
+  }, [svImageUrl]);
 
   if (!isOpen) return null;
 
   const resetModalState = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-    setFormData({
-      description: '',
-      category: 'Roads & Footpaths',
-      severity: 'Medium',
-      latitude: '',
-      longitude: '',
-    });
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    if (svImageUrl) URL.revokeObjectURL(svImageUrl);
+    setStep(1);
+    setDescription('');
+    setLatitude('');
+    setLongitude('');
+    setLocationConfirmed(false);
     setSelectedImage(null);
     setPreviewUrl(null);
     setGeoMessage(null);
     setError(null);
+    setSvLoading(false);
+    setSvData(null);
+    setSvImageUrl(null);
+    setDupLoading(false);
+    setDupData(null);
+    setConfirmSeparateIssue(false);
+    setExpandedMatchId(null);
+    setFinalDupPrompt(null);
     setDuplicateWarning(null);
+    submitLockRef.current = false;
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -69,13 +93,6 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
     if (isLoading) return;
     resetModalState();
     onClose();
-  };
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-    if (error) setError(null);
-    if (duplicateWarning) setDuplicateWarning(null);
   };
 
   const handleImageChange = (e) => {
@@ -94,25 +111,17 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
       return;
     }
 
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setError(null);
-    if (duplicateWarning) setDuplicateWarning(null);
     setSelectedImage(file);
     setPreviewUrl(URL.createObjectURL(file));
   };
 
   const handleRemoveImage = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedImage(null);
     setPreviewUrl(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (error) setError(null);
   };
 
@@ -124,85 +133,185 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
 
     setGeoLocating(true);
     setGeoMessage(null);
+    setError(null);
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(6));
         const lng = Number(pos.coords.longitude.toFixed(6));
-        setFormData((prev) => ({
-          ...prev,
-          latitude: lat.toString(),
-          longitude: lng.toString(),
-        }));
+        const accuracyMeters = Math.round(pos.coords.accuracy || 0);
+        setLatitude(lat.toString());
+        setLongitude(lng.toString());
+        setLocationConfirmed(false);
         setGeoLocating(false);
-        setGeoMessage({
-          type: 'success',
-          text: `📍 GPS detected: ${lat}, ${lng} (±${Math.round(pos.coords.accuracy)}m)`,
-        });
+        if (accuracyMeters > 1000) {
+          setGeoMessage({
+            type: 'error',
+            text: `Approximate browser/IP location detected: ${lat}, ${lng} (±${accuracyMeters}m). Desktop browsers without GPS may point to another city or state — please verify or enter your exact coordinates below.`,
+          });
+        } else {
+          setGeoMessage({
+            type: 'success',
+            text: `Location captured: ${lat}, ${lng} (±${accuracyMeters}m)`,
+          });
+        }
       },
       (err) => {
         setGeoLocating(false);
+        setLocationConfirmed(false);
         setGeoMessage({
           type: 'error',
-          text: `Unable to retrieve location: ${err.message}. Please enter coordinates manually.`,
+          text: `Location permission error: ${err.message}. You may enter coordinates manually below.`,
         });
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError(null);
-    setDuplicateWarning(null);
-
-    // Validation
-    const desc = formData.description.trim();
+  const validateStep1 = () => {
+    const desc = description.trim();
     if (!desc) {
-      setError('Please provide a description of the civic problem.');
-      return;
+      setError('Please describe the civic problem you observed.');
+      return false;
     }
-
     if (!selectedImage) {
-      setError('Please attach a photograph of the civic issue (JPEG, PNG, or WebP, max 5 MB).');
-      return;
+      setError('Please upload a complaint photograph (JPEG, PNG, or WebP, max 5 MB).');
+      return false;
     }
-
-    const latNum = parseFloat(formData.latitude);
-    const lngNum = parseFloat(formData.longitude);
-
-    if (isNaN(latNum) || isNaN(lngNum)) {
-      setError('Please provide valid numeric coordinates for latitude and longitude.');
-      return;
+    const latNum = parseFloat(latitude);
+    const lngNum = parseFloat(longitude);
+    if (Number.isNaN(latNum) || Number.isNaN(lngNum)) {
+      setError('Please capture your current location or enter valid numeric latitude and longitude.');
+      return false;
     }
-
     if (latNum < -90 || latNum > 90) {
       setError('Latitude must be between -90 and 90 degrees.');
-      return;
+      return false;
     }
-
     if (lngNum < -180 || lngNum > 180) {
       setError('Longitude must be between -180 and 180 degrees.');
+      return false;
+    }
+    return true;
+  };
+
+  const runStreetViewCheck = async () => {
+    const latNum = parseFloat(latitude);
+    const lngNum = parseFloat(longitude);
+    setSvLoading(true);
+    setSvData(null);
+    if (svImageUrl) {
+      URL.revokeObjectURL(svImageUrl);
+      setSvImageUrl(null);
+    }
+    try {
+      const res = await precheckStreetView(latNum, lngNum);
+      setSvData(res);
+      if (res?.available) {
+        try {
+          const objUrl = await fetchCitizenStreetViewImageUrl(
+            latNum,
+            lngNum,
+            res.previewImageProxyUrl
+          );
+          setSvImageUrl(objUrl);
+        } catch {
+          // Reference image preview failed; metadata & panorama link remain usable
+        }
+      }
+    } catch (err) {
+      setSvData({
+        status: 'error',
+        available: false,
+        error: err.message || 'Unable to reach Street View verification service.',
+        note: 'You can still confirm your location manually and continue.',
+      });
+    } finally {
+      setSvLoading(false);
+    }
+  };
+
+  const runDuplicateCheck = async () => {
+    const latNum = parseFloat(latitude);
+    const lngNum = parseFloat(longitude);
+    setDupLoading(true);
+    setDupData(null);
+    setExpandedMatchId(null);
+    try {
+      const res = await precheckDuplicates({
+        latitude: latNum,
+        longitude: lngNum,
+        description: description.trim(),
+      });
+      setDupData(res);
+    } catch (err) {
+      setDupData({
+        hasDuplicates: false,
+        matches: [],
+        error: err.message || 'Duplicate check unavailable right now. Backend will recheck on submit.',
+      });
+    } finally {
+      setDupLoading(false);
+    }
+  };
+
+  const handleGoToStep2 = async () => {
+    setError(null);
+    if (!validateStep1()) return;
+    setLocationConfirmed(false);
+    setStep(2);
+    await runStreetViewCheck();
+  };
+
+  const handleConfirmLocationAndGoStep3 = async () => {
+    setError(null);
+    setLocationConfirmed(true);
+    setConfirmSeparateIssue(false);
+    setStep(3);
+    await runDuplicateCheck();
+  };
+
+  const handleRejectLocation = () => {
+    setLocationConfirmed(false);
+    setError('Please adjust or re-capture the GPS coordinates for your issue.');
+    setStep(1);
+  };
+
+  const handleGoToStep4 = (separateConfirmed = false) => {
+    setError(null);
+    setConfirmSeparateIssue(Boolean(separateConfirmed));
+    setFinalDupPrompt(null);
+    setStep(4);
+  };
+
+  const submitFinalComplaint = async (forceSeparateConfirm = false) => {
+    if (submitLockRef.current || isLoading) return;
+    setError(null);
+
+    if (!validateStep1() || !locationConfirmed) {
+      setError('Please complete and confirm all required steps before submitting.');
       return;
     }
 
+    submitLockRef.current = true;
     setIsLoading(true);
 
     try {
+      const latNum = parseFloat(latitude);
+      const lngNum = parseFloat(longitude);
       const payload = new FormData();
       payload.append('image', selectedImage);
-      payload.append('description', desc);
-      payload.append('category', formData.category);
-      payload.append('severity', formData.severity);
+      payload.append('description', description.trim());
       payload.append('latitude', String(latNum));
       payload.append('longitude', String(lngNum));
+      payload.append(
+        'confirmSeparateIssue',
+        forceSeparateConfirm || confirmSeparateIssue ? 'true' : 'require_confirmation'
+      );
 
       const res = await createComplaint(payload);
-
-      // Notify parent that complaint was saved (preserving citizen category and image)
       onSuccess(res.complaint);
 
-      // If flagged as a possible duplicate, show notice before closing without discarding report
       if (res?.isDuplicateFlagged) {
         setDuplicateWarning({
           message:
@@ -210,18 +319,70 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
             'Your complaint was submitted and flagged for officer duplicate review.',
           matches: res.potentialDuplicates || [],
         });
-        setIsLoading(false);
         return;
       }
 
       resetModalState();
       onClose();
     } catch (err) {
+      if (err?.data?.code === 'DUPLICATE_CONFIRMATION_REQUIRED') {
+        setFinalDupPrompt({
+          message: err.message || 'A similar complaint may already have been reported nearby.',
+          matches: err.data.potentialDuplicates || [],
+        });
+        return;
+      }
       setError(err.message || 'Failed to submit complaint. Please try again.');
     } finally {
+      submitLockRef.current = false;
       setIsLoading(false);
     }
   };
+
+  const renderDuplicateMatchesList = (matches = []) => (
+    <div className="dup-matches-list">
+      {matches.map((match) => {
+        const isMatchOpen = expandedMatchId === match._id;
+        return (
+          <div key={match._id} className="dup-match-item">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+              <strong>
+                {match.ticketCode || `#${String(match._id).slice(-6)}`} • {match.category || 'Civic Report'}
+              </strong>
+              <span className={`status-pill status-${match.status?.toLowerCase().replace(/\s+/g, '-')}`}>
+                {match.status}
+              </span>
+            </div>
+            <p style={{ margin: '0 0 6px' }}>{match.description}</p>
+            <div className="admin-muted" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '12px' }}>
+              <span>📍 {match.areaLabel || 'Location unavailable'}</span>
+              {typeof match.distanceMeters === 'number' && (
+                <span>~{match.distanceMeters}m away</span>
+              )}
+              <span>Reported: {new Date(match.createdAt).toLocaleDateString()}</span>
+            </div>
+            <div style={{ marginTop: '6px' }}>
+              <button
+                type="button"
+                className="read-more-btn"
+                onClick={() => setExpandedMatchId(isMatchOpen ? null : match._id)}
+              >
+                {isMatchOpen ? 'Hide Existing Complaint' : 'View Existing Complaint'}
+              </button>
+            </div>
+            {isMatchOpen && (
+              <div className="dup-match-detail-box">
+                <div><strong>Reference ID:</strong> <code>{match._id}</code></div>
+                <div><strong>Area:</strong> {match.areaLabel || 'Location unavailable'}</div>
+                <div><strong>Status:</strong> {match.status}</div>
+                <div><strong>Description:</strong> {match.description}</div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="modal-backdrop" onClick={handleClose}>
@@ -230,11 +391,11 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="report-modal-title"
       >
         <div className="modal-header">
           <div className="modal-title-group">
-            <span className="modal-icon">📢</span>
-            <h2>Report a Civic Issue</h2>
+            <h2 id="report-modal-title">Report a Civic Issue</h2>
           </div>
           <button
             type="button"
@@ -247,262 +408,425 @@ export default function ReportComplaintModal({ isOpen, onClose, onSuccess }) {
           </button>
         </div>
 
-        <p className="modal-subtitle">
-          Submit a localized civic grievance to the municipal authority. All reports are geo-referenced
-          and audited through the municipal resolution lifecycle.
-        </p>
+        <div className="wizard-steps-bar" aria-label="Submission steps">
+          {WIZARD_STEPS.map((item) => (
+            <div
+              key={item.num}
+              className={`wizard-step-pill ${step === item.num ? 'active' : step > item.num ? 'completed' : ''
+                }`}
+            >
+              <span className="wizard-step-num">{step > item.num ? '✓' : item.num}</span>
+              <span className="wizard-step-label">{item.label}</span>
+            </div>
+          ))}
+        </div>
 
-        {/* Error Alert */}
         {error && (
-          <div className="auth-alert error">
-            <span className="alert-icon">⚠️</span>
+          <div className="auth-alert error" style={{ marginBottom: '12px' }}>
             <span>{error}</span>
           </div>
         )}
 
-        {/* Duplicate Warning Alert */}
-        {duplicateWarning && (
+        {duplicateWarning ? (
           <div className="duplicate-alert-banner">
-            <div className="dup-header">
-              <span className="dup-icon">⚠️</span>
-              <div>
-                <strong>Complaint Submitted &amp; Flagged as Possible Duplicate</strong>
-                <p>{duplicateWarning.message}</p>
-              </div>
-            </div>
-            {duplicateWarning.matches?.length > 0 && (
-              <div className="dup-matches-list">
-                <span className="dup-list-title">Nearby Active Report(s) within 100m:</span>
-                {duplicateWarning.matches.map((match) => (
-                  <div key={match._id} className="dup-match-item">
-                    <div className="dup-match-top">
-                      <span className="dup-match-cat">{match.category || 'General'}</span>
-                      <span className={`status-pill status-${match.status?.toLowerCase().replace(/\s+/g, '-')}`}>
-                        {match.status}
-                      </span>
-                    </div>
-                    <p className="dup-match-desc">{match.description}</p>
-                    <span className="dup-match-date">
-                      Reported: {new Date(match.createdAt).toLocaleDateString()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <p className="dup-footer-hint">
-              Your complaint and photograph were saved and routed normally. A Municipal Officer will review the possible overlap.
-            </p>
-            <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-primary" onClick={handleClose}>
+            <strong>Complaint Submitted &amp; Flagged as Possible Duplicate</strong>
+            <p style={{ margin: '4px 0 8px' }}>{duplicateWarning.message}</p>
+            {duplicateWarning.matches?.length > 0 && renderDuplicateMatchesList(duplicateWarning.matches)}
+            <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-teal" onClick={handleClose}>
                 Done
               </button>
             </div>
           </div>
-        )}
+        ) : (
+          <>
+            {/* STEP 1: Complaint Details & Image */}
+            {step === 1 && (
+              <div className="report-form">
+                <div className="form-group">
+                  <label htmlFor="comp-description">Issue Description *</label>
+                  <textarea
+                    id="comp-description"
+                    name="description"
+                    rows="3"
+                    placeholder="Describe the civic problem you noticed..."
+                    value={description}
+                    onChange={(e) => {
+                      setDescription(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    disabled={isLoading}
+                    required
+                  />
+                </div>
 
-        <form onSubmit={handleSubmit} className="report-form">
-          <div className="form-row">
-            <div className="form-group flex-1">
-              <label htmlFor="comp-category">Issue Category *</label>
-              <select
-                id="comp-category"
-                name="category"
-                value={formData.category}
-                onChange={handleChange}
-                disabled={isLoading}
-              >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="form-group">
+                  <label htmlFor="comp-image">
+                    Complaint Photograph * (Primary Evidence • JPEG, PNG, WebP • Max 5 MB)
+                  </label>
+                  <div className="image-upload-preview-box">
+                    <input
+                      ref={fileInputRef}
+                      id="comp-image"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleImageChange}
+                      disabled={isLoading}
+                    />
 
-            <div className="form-group flex-1">
-              <label htmlFor="comp-severity">Severity Level *</label>
-              <select
-                id="comp-severity"
-                name="severity"
-                value={formData.severity}
-                onChange={handleChange}
-                disabled={isLoading}
-              >
-                {SEVERITIES.map((sev) => (
-                  <option key={sev} value={sev}>
-                    {sev} Priority
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="comp-description">Issue Description *</label>
-            <textarea
-              id="comp-description"
-              name="description"
-              rows="3"
-              placeholder="Describe the problem, nearby landmark, or road name (e.g., Deep pothole near Metro Pillar 42 causing traffic congestion)..."
-              value={formData.description}
-              onChange={handleChange}
-              disabled={isLoading}
-              required
-            ></textarea>
-          </div>
-
-          {/* Coordinates Section */}
-          <div className="coordinates-card">
-            <div className="coords-header">
-              <label>Geographic Coordinates *</label>
-              <button
-                type="button"
-                className="btn-location"
-                onClick={handleGetLocation}
-                disabled={isLoading || geoLocating}
-              >
-                {geoLocating ? 'Detecting GPS...' : '📍 Use Current Location'}
-              </button>
-            </div>
-
-            {geoMessage && (
-              <div className={`geo-feedback ${geoMessage.type}`}>
-                {geoMessage.text}
-              </div>
-            )}
-
-            <div className="form-row coords-row">
-              <div className="form-group flex-1">
-                <label htmlFor="comp-lat">Latitude (-90 to 90) *</label>
-                <input
-                  id="comp-lat"
-                  type="number"
-                  step="any"
-                  name="latitude"
-                  placeholder="e.g. 12.971598"
-                  value={formData.latitude}
-                  onChange={handleChange}
-                  disabled={isLoading}
-                  required
-                />
-              </div>
-
-              <div className="form-group flex-1">
-                <label htmlFor="comp-lng">Longitude (-180 to 180) *</label>
-                <input
-                  id="comp-lng"
-                  type="number"
-                  step="any"
-                  name="longitude"
-                  placeholder="e.g. 77.594566"
-                  value={formData.longitude}
-                  onChange={handleChange}
-                  disabled={isLoading}
-                  required
-                />
-              </div>
-            </div>
-            <span className="form-hint">
-              Coordinates are mapped to MongoDB 2dsphere GeoJSON format <code>[longitude, latitude]</code> for radius &amp; duplicate verification.
-            </span>
-          </div>
-
-          {/* Required Photograph Upload Section */}
-          <div className="form-group">
-            <label htmlFor="comp-image-file">Complaint Photograph *</label>
-            <input
-              ref={fileInputRef}
-              id="comp-image-file"
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="file-input-hidden"
-              onChange={handleImageChange}
-              disabled={isLoading}
-            />
-
-            {!previewUrl ? (
-              <div
-                className="report-upload-box"
-                onClick={() => !isLoading && fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if ((e.key === 'Enter' || e.key === ' ') && !isLoading) {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-              >
-                <span className="upload-icon">📷</span>
-                <strong>Click to select a complaint photograph</strong>
-                <span className="upload-hint">JPEG, PNG, or WebP (Max 5 MB)</span>
-              </div>
-            ) : (
-              <div className="report-preview-card">
-                <img
-                  src={previewUrl}
-                  alt="Selected civic issue preview"
-                  className="report-preview-img"
-                />
-                <div className="report-preview-footer">
-                  <div className="report-file-info">
-                    <span className="meta-name">{selectedImage?.name}</span>
-                    <span className="upload-hint">
-                      {selectedImage ? `${(selectedImage.size / (1024 * 1024)).toFixed(2)} MB` : ''}
-                    </span>
+                    {previewUrl && (
+                      <div style={{ marginTop: '10px' }}>
+                        <img
+                          src={previewUrl}
+                          alt="Complaint upload preview"
+                          className="image-upload-preview-img"
+                        />
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginTop: '8px',
+                          }}
+                        >
+                          <span className="admin-muted">
+                            {selectedImage?.name} ({(selectedImage.size / (1024 * 1024)).toFixed(2)} MB)
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={handleRemoveImage}
+                            disabled={isLoading}
+                          >
+                            Remove Photo
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="report-preview-actions">
+                </div>
+
+                <div className="form-group">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <label style={{ margin: 0 }}>GPS Location *</label>
                     <button
                       type="button"
                       className="btn-secondary"
-                      style={{ padding: '6px 12px', fontSize: '12px' }}
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={isLoading}
+                      onClick={handleGetLocation}
+                      disabled={geoLocating}
                     >
-                      Replace
-                    </button>
-                    <button
-                      type="button"
-                      className="clear-btn"
-                      onClick={handleRemoveImage}
-                      disabled={isLoading}
-                    >
-                      Remove
+                      {geoLocating ? 'Capturing GPS...' : '📍 Capture Current GPS'}
                     </button>
                   </div>
+
+                  {geoMessage && (
+                    <p
+                      className={geoMessage.type === 'error' ? 'street-view-error' : 'admin-muted'}
+                      style={{ margin: '6px 0 0', fontSize: '12.5px' }}
+                    >
+                      {geoMessage.text}
+                    </p>
+                  )}
+
+                  <div className="coords-grid" style={{ marginTop: '8px' }}>
+                    <div>
+                      <label htmlFor="comp-lat" className="admin-muted" style={{ fontSize: '12px' }}>
+                        Latitude
+                      </label>
+                      <input
+                        id="comp-lat"
+                        type="number"
+                        step="any"
+                        placeholder="e.g., 17.1964"
+                        value={latitude}
+                        onChange={(e) => {
+                          setLatitude(e.target.value);
+                          setLocationConfirmed(false);
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="comp-lng" className="admin-muted" style={{ fontSize: '12px' }}>
+                        Longitude
+                      </label>
+                      <input
+                        id="comp-lng"
+                        type="number"
+                        step="any"
+                        placeholder="e.g., 78.5972"
+                        value={longitude}
+                        onChange={(e) => {
+                          setLongitude(e.target.value);
+                          setLocationConfirmed(false);
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="wizard-actions-bar">
+                  <button type="button" className="btn-secondary" onClick={handleClose}>
+                    Cancel
+                  </button>
+                  <button type="button" className="btn-teal" onClick={handleGoToStep2}>
+                    Next: Verify Location →
+                  </button>
                 </div>
               </div>
             )}
-            <span className="form-hint">
-              Photos are validated and securely stored in Cloudinary.
-            </span>
-          </div>
 
-          <div className="report-actions">
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleClose}
-              disabled={isLoading}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <>
-                  <span className="spinner-small"></span>
-                  Uploading &amp; Submitting...
-                </>
-              ) : (
-                'Submit Civic Complaint'
-              )}
-            </button>
-          </div>
-        </form>
+            {/* STEP 2: Location Confirmation & Street View */}
+            {step === 2 && (
+              <div className="wizard-step-panel">
+                <h3 style={{ margin: '0 0 6px', fontSize: '16px' }}>
+                  Confirm Reported Location
+                </h3>
+                <p className="admin-muted" style={{ margin: '0 0 12px', fontSize: '13px' }}>
+                  Coordinates: <strong>{latitude}, {longitude}</strong>
+                  {svData?.areaName ? ` • Area: ${svData.areaName}` : ''}
+                </p>
+
+                {svLoading ? (
+                  <div className="loading-state" style={{ padding: '24px' }}>
+                    <div className="loading-spinner-large"></div>
+                    <p>Checking Google Street View availability...</p>
+                  </div>
+                ) : svData?.available ? (
+                  <div className="wizard-sv-box">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                      <span className="sv-status-badge sv-status-available">
+                        Street View Available
+                      </span>
+                      {svData.imageryDate && (
+                        <span className="admin-muted" style={{ fontSize: '12px' }}>
+                          Latest Capture Date: <strong>{svData.imageryDate}</strong>
+                          {typeof svData.distanceMeters === 'number'
+                            ? ` • ~${svData.distanceMeters}m from reported coordinates`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    {svImageUrl && (
+                      <div style={{ marginBottom: '8px' }}>
+                        <img
+                          src={svImageUrl}
+                          alt="Static Street View reference preview"
+                          className="street-view-preview-img"
+                        />
+                        <span className="admin-muted" style={{ fontSize: '11.5px', display: 'block', marginTop: '4px' }}>
+                          Static Street View reference preview (historical imagery).
+                        </span>
+                      </div>
+                    )}
+
+                    {svData.referenceUrl && (
+                      <a
+                        href={svData.referenceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary"
+                        style={{ display: 'inline-block', textDecoration: 'none', marginBottom: '8px' }}
+                      >
+                        Open Interactive 360° Panorama ↗
+                      </a>
+                    )}
+
+                    <p className="street-view-disclaimer">
+                      Historical Street View imagery only verifies the street location — your
+                      uploaded photograph remains the primary evidence of the current civic issue.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="wizard-sv-box">
+                    <span className="sv-status-badge sv-status-unavailable" style={{ marginBottom: '8px' }}>
+                      Street View Unavailable
+                    </span>
+                    <p className="admin-muted" style={{ margin: '4px 0 0', fontSize: '13px' }}>
+                      {svData?.error ||
+                        svData?.note ||
+                        'Google Street View imagery is unavailable for these coordinates.'}
+                    </p>
+                    <p className="admin-muted" style={{ margin: '6px 0 0', fontSize: '12.5px' }}>
+                      You can confirm this location manually if the GPS coordinates match your
+                      uploaded photograph.
+                    </p>
+                  </div>
+                )}
+
+                {!svLoading && (
+                  <div className="wizard-confirm-prompt">
+                    <p style={{ margin: '0 0 10px', fontWeight: 600, fontSize: '13.5px' }}>
+                      {svData?.available
+                        ? 'Does this Street View location match the location of your reported issue?'
+                        : 'Confirm that these coordinates match the location of your reported issue:'}
+                    </p>
+                    <div className="wizard-actions-bar">
+                      <button type="button" className="btn-secondary" onClick={handleRejectLocation}>
+                        No, Adjust Location
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-teal"
+                        onClick={handleConfirmLocationAndGoStep3}
+                      >
+                        {svData?.available ? 'Yes, Location Matches →' : 'Confirm Location Manually →'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* STEP 3: Duplicate Complaint Check */}
+            {step === 3 && (
+              <div className="wizard-step-panel">
+                <h3 style={{ margin: '0 0 8px', fontSize: '16px' }}>
+                  Nearby Duplicate Check (100m Radius)
+                </h3>
+
+                {dupLoading ? (
+                  <div className="loading-state" style={{ padding: '24px' }}>
+                    <div className="loading-spinner-large"></div>
+                    <p>Checking for nearby active complaints...</p>
+                  </div>
+                ) : dupData?.hasDuplicates ? (
+                  <div className="duplicate-alert-banner">
+                    <strong>A similar complaint may already have been reported nearby.</strong>
+                    <p style={{ margin: '4px 0 10px', fontSize: '13px' }}>
+                      Review the active report(s) below. If your issue is genuinely separate, you
+                      can continue with a separate complaint.
+                    </p>
+                    {renderDuplicateMatchesList(dupData.matches)}
+
+                    <div className="wizard-actions-bar" style={{ marginTop: '14px' }}>
+                      <button type="button" className="btn-secondary" onClick={() => setStep(1)}>
+                        Return and Review
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-teal"
+                        onClick={() => handleGoToStep4(true)}
+                      >
+                        Continue with Separate Complaint →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="auth-alert success" style={{ marginBottom: '14px' }}>
+                      <span>
+                        {dupData?.error ||
+                          'No similar active complaint was found nearby. You can continue.'}
+                      </span>
+                    </div>
+                    <div className="wizard-actions-bar">
+                      <button type="button" className="btn-secondary" onClick={() => setStep(2)}>
+                        ← Back
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-teal"
+                        onClick={() => handleGoToStep4(false)}
+                      >
+                        Next: Final Review →
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* STEP 4: Final Review & Submit */}
+            {step === 4 && (
+              <div className="wizard-step-panel">
+                <h3 style={{ margin: '0 0 10px', fontSize: '16px' }}>Final Review &amp; Submit</h3>
+
+                <div className="wizard-review-card">
+                  {previewUrl && (
+                    <img
+                      src={previewUrl}
+                      alt="Final review upload"
+                      className="wizard-review-thumb"
+                    />
+                  )}
+                  <div className="wizard-review-details">
+                    <div>
+                      <span className="audit-label">Description:</span>{' '}
+                      <span>{description.trim()}</span>
+                    </div>
+                    <div>
+                      <span className="audit-label">Location:</span>{' '}
+                      <span>
+                        {svData?.areaName ? `${svData.areaName} (` : ''}
+                        {latitude}, {longitude}
+                        {svData?.areaName ? ')' : ''} — Confirmed
+                      </span>
+                    </div>
+                    <div>
+                      <span className="audit-label">Duplicate Check:</span>{' '}
+                      <span>
+                        {confirmSeparateIssue
+                          ? 'Confirmed as a separate complaint'
+                          : 'No nearby active duplicate found'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {finalDupPrompt && (
+                  <div className="duplicate-alert-banner" style={{ marginTop: '12px' }}>
+                    <strong>{finalDupPrompt.message}</strong>
+                    <p style={{ margin: '4px 0 8px', fontSize: '13px' }}>
+                      A nearby complaint was detected during final verification. Confirm if this is
+                      a separate issue:
+                    </p>
+                    {renderDuplicateMatchesList(finalDupPrompt.matches)}
+                    <div className="wizard-actions-bar" style={{ marginTop: '10px' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setFinalDupPrompt(null)}
+                        disabled={isLoading}
+                      >
+                        Return and Review
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-teal"
+                        onClick={() => submitFinalComplaint(true)}
+                        disabled={isLoading}
+                      >
+                        {isLoading ? 'Submitting...' : 'Continue with Separate Complaint'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {!finalDupPrompt && (
+                  <div className="wizard-actions-bar" style={{ marginTop: '14px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setStep(3)}
+                      disabled={isLoading}
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-teal"
+                      onClick={() => submitFinalComplaint(false)}
+                      disabled={isLoading}
+                    >
+                      {isLoading ? 'Submitting...' : 'Submit Complaint'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

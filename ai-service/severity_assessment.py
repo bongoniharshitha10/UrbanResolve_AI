@@ -1,3 +1,4 @@
+import math
 from typing import Any, Dict, List, Optional
 
 CIVIC_CLASSES = (
@@ -23,7 +24,11 @@ MIN_CONFIDENCE_THRESHOLD = 0.25
 
 
 def _is_valid_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
 
 
 def assess_severity(

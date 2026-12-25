@@ -1,57 +1,124 @@
 import React from 'react';
 
-export default function Navbar({ activeTab, onTabChange, user, onOpenAuth, onLogout }) {
+const ROLE_PORTAL_LABELS = {
+  citizen: 'Citizen Portal',
+  officer: 'Officer Portal',
+  admin: 'Admin Portal',
+};
+
+export function UrbanResolveLogo() {
+  return (
+    <div
+      className="brand-logo"
+      aria-hidden="true"
+      style={{ background: 'var(--teal)' }}
+    >
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 21h18" />
+        <path d="M5 21V7l7-4 7 4v14" />
+        <path d="M9 21v-6h6v6" />
+        <path d="M9 10h.01" />
+        <path d="M15 10h.01" />
+      </svg>
+    </div>
+  );
+}
+
+export default function Navbar({
+  activeTab,
+  onTabChange,
+  user,
+  onOpenSignIn,
+  onOpenRegister,
+  onLogout,
+}) {
+  const portalLabel = user?.role ? ROLE_PORTAL_LABELS[user.role] || 'Citizen Portal' : null;
+
   return (
     <nav className="navbar">
       <div className="navbar-container">
-        <div className="navbar-brand" onClick={() => onTabChange('citizen')}>
-          <div className="brand-logo">🏛️</div>
-          <div className="brand-text">
+        <div className="navbar-left">
+          <button
+            type="button"
+            className="navbar-brand"
+            onClick={() =>
+              onTabChange(
+                user
+                  ? user.role === 'officer'
+                    ? 'officer'
+                    : user.role === 'admin'
+                      ? 'admin'
+                      : 'citizen'
+                  : 'home'
+              )
+            }
+          >
+            <UrbanResolveLogo />
             <span className="brand-title">UrbanResolve AI</span>
-            <span className="brand-tag">Smart Municipal Portal</span>
-          </div>
+          </button>
+          {portalLabel && <span className="role-portal-badge">{portalLabel}</span>}
         </div>
 
         <div className="navbar-tabs">
-          <button
-            type="button"
-            className={`nav-tab-btn ${activeTab === 'citizen' ? 'active' : ''}`}
-            onClick={() => onTabChange('citizen')}
+          <a
+            href="#home"
+            className={`nav-tab-btn ${activeTab === 'home' ? 'active' : ''}`}
+            style={{ textDecoration: 'none' }}
+            onClick={() => onTabChange('home')}
           >
-            <span className="tab-icon">📋</span>
-            <span>Citizen Portal</span>
-          </button>
+            Home
+          </a>
+          <a
+            href="#how-it-works"
+            className="nav-tab-btn"
+            style={{ textDecoration: 'none' }}
+            onClick={() => onTabChange('home')}
+          >
+            How It Works
+          </a>
+          <a
+            href="#features"
+            className="nav-tab-btn"
+            style={{ textDecoration: 'none' }}
+            onClick={() => onTabChange('home')}
+          >
+            Features
+          </a>
+          <a
+            href="#about"
+            className="nav-tab-btn"
+            style={{ textDecoration: 'none' }}
+            onClick={() => onTabChange('home')}
+          >
+            About
+          </a>
 
-          {user && user.role === 'officer' && (
+          {user && (
             <button
               type="button"
-              className={`nav-tab-btn officer-tab ${activeTab === 'officer' ? 'active' : ''}`}
-              onClick={() => onTabChange('officer')}
+              className="nav-tab-btn"
+              onClick={() =>
+                onTabChange(
+                  user.role === 'officer'
+                    ? 'officer'
+                    : user.role === 'admin'
+                      ? 'admin'
+                      : 'citizen'
+                )
+              }
             >
-              <span className="tab-icon">🛡️</span>
-              <span>Officer Dashboard</span>
+              My Dashboard
             </button>
           )}
-
-          {user && user.role === 'admin' && (
-            <button
-              type="button"
-              className={`nav-tab-btn admin-tab ${activeTab === 'admin' ? 'active' : ''}`}
-              onClick={() => onTabChange('admin')}
-            >
-              <span className="tab-icon">⚙️</span>
-              <span>Admin Portal</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            className={`nav-tab-btn ${activeTab === 'ai-demo' ? 'active' : ''}`}
-            onClick={() => onTabChange('ai-demo')}
-          >
-            <span className="tab-icon">🔍</span>
-            <span>AI Detection Demo</span>
-          </button>
         </div>
 
         <div className="navbar-auth">
@@ -62,7 +129,7 @@ export default function Navbar({ activeTab, onTabChange, user, onOpenAuth, onLog
               </div>
               <div className="user-details">
                 <span className="user-name">{user.name}</span>
-                <span className="user-role">{user.role || 'Citizen'}</span>
+                <span className="user-role">{user.role || 'citizen'}</span>
               </div>
               <button
                 type="button"
@@ -74,13 +141,14 @@ export default function Navbar({ activeTab, onTabChange, user, onOpenAuth, onLog
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              className="btn-signin"
-              onClick={onOpenAuth}
-            >
-              Sign In / Register
-            </button>
+            <>
+              <button type="button" className="btn-secondary" onClick={onOpenSignIn}>
+                Sign In
+              </button>
+              <button type="button" className="btn-teal" onClick={onOpenRegister}>
+                Register
+              </button>
+            </>
           )}
         </div>
       </div>

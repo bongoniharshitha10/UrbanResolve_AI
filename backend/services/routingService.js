@@ -122,11 +122,132 @@ const routeComplaint = ({ category, latitude, longitude } = {}, options = {}) =>
   return { department, ward, zone };
 };
 
+/**
+ * Extract only coarse area/neighborhood/locality name from reverse geocoding
+ * address components (never house numbers or private street addresses).
+ */
+const extractAreaLabel = (address) => {
+  if (!address || typeof address !== 'object') return null;
+  const primary =
+    address.suburb ||
+    address.neighbourhood ||
+    address.quarter ||
+    address.city_district ||
+    address.village ||
+    address.town ||
+    address.city ||
+    address.county;
+  const secondary = address.city || address.town || address.state_district;
+
+  if (typeof primary === 'string' && primary.trim()) {
+    const p = primary.trim();
+    if (typeof secondary === 'string' && secondary.trim() && secondary.trim() !== p) {
+      return `${p}, ${secondary.trim()}`;
+    }
+    return p;
+  }
+  return null;
+};
+
+/**
+ * Best-effort, non-blocking reverse geocoding for coarse area name.
+ * Skipped in test mode unless a custom fetchImpl is provided.
+ */
+const resolveAreaName = async (latitude, longitude, options = {}) => {
+  if (!isValidCoordinates(latitude, longitude)) {
+    return null;
+  }
+  const hasCustomFetch = typeof options.fetchImpl === 'function';
+  if (!hasCustomFetch && (process.env.NODE_ENV === 'test' || process.env.DISABLE_REVERSE_GEOCODE === 'true')) {
+    return null;
+  }
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') {
+    return null;
+  }
+
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 3000;
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+    latitude
+  )}&lon=${encodeURIComponent(longitude)}&zoom=16&addressdetails=1`;
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'UrbanResolveAI/1.0',
+        Accept: 'application/json',
+      },
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+    if (!response || !response.ok) {
+      return null;
+    }
+    const data = await response.json();
+    return extractAreaLabel(data?.address);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Format a privacy-safe public location label for the citizen community feed.
+ * Never returns raw latitude/longitude coordinates.
+ */
+const formatCommunityLocation = (complaint = {}) => {
+  const area = typeof complaint.areaName === 'string' ? complaint.areaName.trim() : '';
+  if (area && area !== UNASSIGNED_VALUE) {
+    return area;
+  }
+
+  const ward = typeof complaint.ward === 'string' ? complaint.ward.trim() : '';
+  const zone = typeof complaint.zone === 'string' ? complaint.zone.trim() : '';
+  const hasWard = Boolean(ward && ward !== UNASSIGNED_VALUE);
+  const hasZone = Boolean(zone && zone !== UNASSIGNED_VALUE);
+
+  if (hasWard && hasZone) {
+    return `${ward}, ${zone}`;
+  }
+  if (hasWard) {
+    return ward;
+  }
+  if (hasZone) {
+    return zone;
+  }
+  return 'Location unavailable';
+};
+
+const resolveDepartmentAsync = async (category, options = {}) => {
+  const fallback = resolveDepartment(category);
+  if (typeof category !== 'string' || !category.trim()) {
+    return fallback;
+  }
+  const trimmed = category.trim();
+  try {
+    const Department = options.DepartmentModel || require('../models/Department');
+    if (typeof Department?.findOne === 'function') {
+      const matched = await Department.findOne({
+        isActive: true,
+        categories: trimmed,
+      });
+      if (matched && typeof matched.name === 'string' && matched.name.trim()) {
+        return matched.name.trim();
+      }
+    }
+  } catch {
+    // Fallback to deterministic mapping if DB lookup is unavailable
+  }
+  return fallback;
+};
+
 module.exports = {
   CATEGORY_TO_DEPARTMENT,
   DEFAULT_DEPARTMENT,
   UNASSIGNED_VALUE,
   resolveDepartment,
+  resolveDepartmentAsync,
   resolveWardAndZone,
   routeComplaint,
+  resolveAreaName,
+  formatCommunityLocation,
 };

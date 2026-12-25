@@ -81,6 +81,11 @@ async function request(endpoint, options = {}) {
   const data = await response.json().catch(() => null);
 
   if (!response.ok) {
+    if (response.status === 502 && !data) {
+      throw new Error(
+        'Unable to reach the backend server (HTTP 502). Please verify the Node.js backend is running on port 5000.'
+      );
+    }
     const message = data?.message || `Request failed with status ${response.status}`;
     const error = new Error(message);
     error.status = response.status;
@@ -97,6 +102,28 @@ async function request(endpoint, options = {}) {
  */
 export async function registerUser(payload) {
   return request('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Verify citizen email address using 6-digit OTP
+ * @param {Object} payload { email, otp }
+ */
+export async function verifyEmailOtp(payload) {
+  return request('/auth/verify-email', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Resend citizen email verification OTP
+ * @param {Object} payload { email }
+ */
+export async function resendVerificationOtp(payload) {
+  return request('/auth/resend-verification', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -173,6 +200,53 @@ export async function createComplaint(payload) {
 }
 
 /**
+ * Pre-submission Google Street View availability check for citizens
+ */
+export async function precheckStreetView(latitude, longitude) {
+  return request(
+    `/complaints/precheck/street-view?latitude=${encodeURIComponent(
+      latitude
+    )}&longitude=${encodeURIComponent(longitude)}`,
+    { method: 'GET' }
+  );
+}
+
+/**
+ * Fetch pre-submission Street View reference image via authenticated backend proxy
+ */
+export async function fetchCitizenStreetViewImageUrl(latitude, longitude, previewImageProxyUrl = null) {
+  const token = getAuthToken();
+  const relativePath =
+    typeof previewImageProxyUrl === 'string' && previewImageProxyUrl.startsWith('/api/')
+      ? previewImageProxyUrl
+      : `${API_BASE}/complaints/precheck/street-view/image?latitude=${encodeURIComponent(
+          latitude
+        )}&longitude=${encodeURIComponent(longitude)}`;
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  let response;
+  try {
+    response = await fetch(relativePath, { method: 'GET', headers });
+  } catch {
+    response = await fetch(`http://localhost:5000${relativePath}`, { method: 'GET', headers });
+  }
+  if (!response.ok) {
+    throw new Error('Street View image unavailable');
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}
+
+/**
+ * Pre-submission duplicate complaint check within 100 metres
+ */
+export async function precheckDuplicates(payload) {
+  return request('/complaints/precheck/duplicates', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
  * Fetch the municipal complaint queue for authorized officers
  * Access: Private (Officer only)
  */
@@ -231,6 +305,32 @@ export async function resolveComplaint(id, payload = {}) {
 }
 
 /**
+ * Withdraw an eligible own complaint (Reported or Verified -> Withdrawn)
+ * Access: Private (Citizen only, owner only)
+ * @param {string} id - Complaint ObjectId
+ * @param {Object} payload - { reason?: string }
+ */
+export async function withdrawComplaint(id, payload = {}) {
+  return request(`/complaints/${id}/withdraw`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * Submit feedback and rating (1-5) for a resolved own complaint
+ * Access: Private (Citizen only, owner only)
+ * @param {string} id - Complaint ObjectId
+ * @param {Object} payload - { rating: number, comment?: string }
+ */
+export async function submitComplaintFeedback(id, payload) {
+  return request(`/complaints/${id}/feedback`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
  * Fetch city-wide analytics summary and breakdowns
  * Access: Private (Admin only)
  */
@@ -254,6 +354,88 @@ export async function getAdminComplaints(params = {}) {
   const qs = query.toString();
   return request(`/admin/complaints${qs ? `?${qs}` : ''}`, {
     method: 'GET',
+  });
+}
+
+/**
+ * Fetch filtered complaint markers with valid coordinates for the Admin Map
+ * Access: Private (Admin only)
+ */
+export async function getAdminComplaintMap(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      query.set(key, String(value).trim());
+    }
+  });
+  const qs = query.toString();
+  return request(`/admin/complaints/map${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+  });
+}
+
+export async function getAdminUsers(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      query.set(key, String(value).trim());
+    }
+  });
+  const qs = query.toString();
+  return request(`/admin/users${qs ? `?${qs}` : ''}`, { method: 'GET' });
+}
+
+export async function updateAdminUserStatus(id, isActive) {
+  return request(`/admin/users/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isActive }),
+  });
+}
+
+export async function getAdminOfficers() {
+  return request('/admin/officers', { method: 'GET' });
+}
+
+export async function createAdminOfficer(payload) {
+  return request('/admin/officers', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminOfficer(id, payload) {
+  return request(`/admin/officers/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getAdminDepartments() {
+  return request('/admin/departments', { method: 'GET' });
+}
+
+export async function createAdminDepartment(payload) {
+  return request('/admin/departments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminDepartment(id, payload) {
+  return request(`/admin/departments/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminDepartment(id) {
+  return request(`/admin/departments/${id}`, { method: 'DELETE' });
+}
+
+export async function reassignAdminComplaint(id, payload) {
+  return request(`/admin/complaints/${id}/reassign`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
   });
 }
 

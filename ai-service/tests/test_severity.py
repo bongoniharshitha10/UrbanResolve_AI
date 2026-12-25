@@ -121,6 +121,15 @@ class TestSeverityAssessment(unittest.TestCase):
         self.assertEqual(res_clamped["severity_score"], res_exact["severity_score"])
         self.assertEqual(res_clamped["severity"], res_exact["severity"])
 
+    def test_nan_and_inf_values_safely_ignored(self):
+        invalid_items = [
+            {"class_name": "pothole", "confidence": float("nan"), "bbox": [0, 0, 100, 100]},
+            {"class_name": "pothole", "confidence": 0.80, "bbox": [0, 0, float("inf"), 100]},
+        ]
+        res = assess_severity(invalid_items, image_width=640, image_height=480)
+        self.assertIsNone(res["severity"])
+        self.assertIsNone(res["severity_score"])
+
 
 if __name__ == "__main__":
     unittest.main()

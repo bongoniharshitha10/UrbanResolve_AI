@@ -133,17 +133,19 @@ def detect():
             "error": "Failed to initialize detection model."
         }), 500
 
-    # Write temporarily to run through preprocessing and detection
-    temp_file = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+    # Preserve safe image suffix when creating temp file
+    _, ext = os.path.splitext(file.filename.strip())
+    safe_ext = ext.lower() if ext.lower() in ('.jpg', '.jpeg', '.png', '.webp') else '.jpg'
+    temp_file = tempfile.NamedTemporaryFile(suffix=safe_ext, delete=False)
     temp_path = temp_file.name
     try:
         temp_file.write(image_bytes)
         temp_file.close()
 
-        detections = detect_objects(temp_path, model=model)
         processed_img = preprocess_image(temp_path)
         proc_h, proc_w = processed_img.shape[:2]
         processed_size = {"width": int(proc_w), "height": int(proc_h)}
+        detections = detect_objects(processed_img, model=model)
 
         capabilities = inspect_model_capabilities(model)
         supports_civic = capabilities["supports_civic_detection"]

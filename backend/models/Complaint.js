@@ -19,7 +19,7 @@ const complaintSchema = new mongoose.Schema(
     status: {
       type: String,
       required: true,
-      enum: ['Reported', 'Verified', 'Assigned', 'In Progress', 'Resolved'],
+      enum: ['Reported', 'Verified', 'Assigned', 'In Progress', 'Resolved', 'Withdrawn'],
       default: 'Reported',
     },
     severity: {
@@ -126,6 +126,10 @@ const complaintSchema = new mongoose.Schema(
       type: String,
       enum: ['Low', 'Medium', 'High', 'Critical'],
     },
+    aiAnalysisStatus: {
+      type: String,
+      enum: ['issue_detected', 'no_issue_detected', 'unavailable', 'unsupported_model'],
+    },
     duplicateCheck: {
       isDuplicate: {
         type: Boolean,
@@ -207,6 +211,22 @@ const complaintSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    areaName: {
+      type: String,
+      trim: true,
+    },
+    withdrawnBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    withdrawnAt: {
+      type: Date,
+    },
+    withdrawalReason: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+    },
     verifiedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -254,6 +274,25 @@ const complaintSchema = new mongoose.Schema(
     resolvedImageUrl: {
       type: String,
       trim: true,
+    },
+    feedback: {
+      rating: {
+        type: Number,
+        min: 1,
+        max: 5,
+      },
+      comment: {
+        type: String,
+        trim: true,
+        maxlength: 500,
+      },
+      submittedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+      submittedAt: {
+        type: Date,
+      },
     },
   },
   {

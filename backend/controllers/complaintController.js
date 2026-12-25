@@ -9,6 +9,38 @@ const streetViewService = require('../services/streetViewService');
 const ALLOWED_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 const DUPLICATE_RADIUS_METERS = 100;
 const ACTIVE_STATUSES = ['Reported', 'Verified', 'Assigned', 'In Progress'];
+const WITHDRAWABLE_STATUSES = ['Reported', 'Verified'];
+
+const haversineDistanceMeters = (lat1, lng1, lat2, lng2) => {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+};
+
+const formatPublicDuplicateMatches = (rows, latitude, longitude) =>
+  (Array.isArray(rows) ? rows : []).map((doc) => {
+    const obj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
+    const coords = Array.isArray(obj.location?.coordinates) ? obj.location.coordinates : [];
+    const distanceMeters =
+      coords.length === 2 && typeof coords[0] === 'number' && typeof coords[1] === 'number'
+        ? haversineDistanceMeters(latitude, longitude, coords[1], coords[0])
+        : null;
+    return {
+      _id: obj._id,
+      ticketCode: `#${String(obj._id).slice(-6)}`,
+      category: obj.category || 'Civic Issue',
+      description: obj.description,
+      status: obj.status || 'Reported',
+      areaLabel: routingService.formatCommunityLocation(obj),
+      distanceMeters,
+      createdAt: obj.createdAt,
+    };
+  });
 
 /**
  * Validate that an optional URL string uses http:// or https://
@@ -178,17 +210,29 @@ const createComplaint = async (req, res) => {
     }
 
     const potentialDuplicates = await Complaint.find(duplicateQuery)
-      .select('_id category status description location createdAt');
+      .select('_id category status description location areaName ward zone createdAt');
 
     const hasPotentialDuplicates = Array.isArray(potentialDuplicates) && potentialDuplicates.length > 0;
+    const confirmSeparateRaw = req.body && req.body.confirmSeparateIssue;
+    const requiresExplicitDupConfirm =
+      confirmSeparateRaw === 'require_confirmation' || confirmSeparateRaw === false || confirmSeparateRaw === 'false';
+
+    if (hasPotentialDuplicates && requiresExplicitDupConfirm) {
+      return res.status(409).json({
+        code: 'DUPLICATE_CONFIRMATION_REQUIRED',
+        message: 'A similar complaint may already have been reported nearby.',
+        potentialDuplicates: formatPublicDuplicateMatches(potentialDuplicates, latitude, longitude),
+      });
+    }
+
     const duplicateCheckData = hasPotentialDuplicates
       ? {
-          isDuplicate: true,
-          duplicateOf: potentialDuplicates[0]._id,
-        }
+        isDuplicate: true,
+        duplicateOf: potentialDuplicates[0]._id,
+      }
       : {
-          isDuplicate: false,
-        };
+        isDuplicate: false,
+      };
 
     // Upload validated image buffer to Cloudinary
     let uploadResult;
@@ -215,7 +259,11 @@ const createComplaint = async (req, res) => {
 
     let aiDetectionData;
     let aiSeverityValue;
+    let aiAnalysisStatus = 'unavailable';
     if (aiResult && aiResult.available === true && aiResult.supportsCivicDetection === true) {
+      const hasDetectedIssue = Boolean(aiResult.primaryIssue)
+        || (Array.isArray(aiResult.detections) && aiResult.detections.length > 0);
+      aiAnalysisStatus = hasDetectedIssue ? 'issue_detected' : 'no_issue_detected';
       aiDetectionData = {
         detectedObject: aiResult.primaryIssue || undefined,
         primaryIssue: aiResult.primaryIssue || undefined,
@@ -231,6 +279,8 @@ const createComplaint = async (req, res) => {
       if (aiResult.aiSeverity) {
         aiSeverityValue = aiResult.aiSeverity;
       }
+    } else if (aiResult && aiResult.available === true && aiResult.supportsCivicDetection === false) {
+      aiAnalysisStatus = 'unsupported_model';
     }
 
     // Compute deterministic department, ward, and zone routing (non-blocking)
@@ -245,11 +295,21 @@ const createComplaint = async (req, res) => {
         latitude,
         longitude,
       });
+      if (trimmedCategory && typeof routingService.resolveDepartmentAsync === 'function') {
+        routing.department = await routingService.resolveDepartmentAsync(trimmedCategory);
+      }
     } catch {
       // Routing failure must never prevent complaint submission
     }
 
     // Compute deterministic priority score (non-blocking)
+    let areaName = null;
+    try {
+      areaName = await routingService.resolveAreaName(latitude, longitude);
+    } catch {
+      areaName = null;
+    }
+
     let priority = {
       priorityScore: priorityService.NEUTRAL_SEVERITY_SCORE,
       priorityLevel: 'Medium',
@@ -275,6 +335,7 @@ const createComplaint = async (req, res) => {
       department: routing.department,
       ward: routing.ward,
       zone: routing.zone,
+      areaName: areaName || undefined,
       priorityScore: priority.priorityScore,
       priorityLevel: priority.priorityLevel,
       priorityUpdatedAt: new Date(),
@@ -293,6 +354,7 @@ const createComplaint = async (req, res) => {
         coordinates: [longitude, latitude],
       },
       duplicateCheck: duplicateCheckData,
+      aiAnalysisStatus,
       ...(aiDetectionData ? { aiDetection: aiDetectionData } : {}),
       ...(aiSeverityValue ? { aiSeverity: aiSeverityValue } : {}),
     });
@@ -389,12 +451,30 @@ const getComplaintById = async (req, res) => {
       });
     }
 
+    if (user.role === 'officer' && !isOfficerAuthorizedForComplaint(complaint, user.userId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
+      });
+    }
+
     return res.status(200).json(complaint);
   } catch (error) {
     return res.status(500).json({
       message: 'An error occurred while retrieving the complaint',
     });
   }
+};
+
+/**
+ * Check whether an officer is allowed to access/modify a complaint.
+ * Unassigned complaints are accessible; complaints assigned to another officer are restricted.
+ */
+const isOfficerAuthorizedForComplaint = (complaint, officerId) => {
+  if (!complaint || !complaint.assignedTo) {
+    return true;
+  }
+  const assignedOfficerId = complaint.assignedTo._id || complaint.assignedTo;
+  return String(assignedOfficerId) === String(officerId);
 };
 
 /**
@@ -410,7 +490,17 @@ const getOfficerComplaints = async (req, res) => {
       });
     }
 
-    const complaints = await Complaint.find().sort({ priorityScore: -1, createdAt: 1 });
+    const complaints = await Complaint.find({
+      status: { $ne: 'Withdrawn' },
+      $or: [
+        { assignedTo: null },
+        { assignedTo: { $exists: false } },
+        { assignedTo: officerId },
+      ],
+    }).sort({
+      priorityScore: -1,
+      createdAt: 1,
+    });
 
     return res.status(200).json(complaints);
   } catch (error) {
@@ -447,6 +537,12 @@ const verifyComplaint = async (req, res) => {
     if (!complaint) {
       return res.status(404).json({
         message: 'Complaint not found',
+      });
+    }
+
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
       });
     }
 
@@ -515,6 +611,12 @@ const assignComplaint = async (req, res) => {
       });
     }
 
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
+      });
+    }
+
     // Only Verified complaints may be assigned
     if (complaint.status !== 'Verified') {
       return res.status(409).json({
@@ -573,6 +675,12 @@ const startComplaint = async (req, res) => {
       });
     }
 
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
+      });
+    }
+
     // Only Assigned complaints may be started
     if (complaint.status !== 'Assigned') {
       return res.status(409).json({
@@ -622,6 +730,12 @@ const resolveComplaint = async (req, res) => {
     if (!complaint) {
       return res.status(404).json({
         message: 'Complaint not found',
+      });
+    }
+
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
       });
     }
 
@@ -712,6 +826,12 @@ const supportComplaint = async (req, res) => {
       });
     }
 
+    if (complaint.status === 'Withdrawn') {
+      return res.status(409).json({
+        message: 'Withdrawn complaints cannot be supported',
+      });
+    }
+
     const existingSupporters = Array.isArray(complaint.supporters) ? complaint.supporters : [];
     if (existingSupporters.some((supId) => String(supId) === String(citizenId))) {
       return res.status(409).json({
@@ -778,6 +898,12 @@ const checkComplaintStreetView = async (req, res) => {
       });
     }
 
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
+      });
+    }
+
     const coords = complaint.location && Array.isArray(complaint.location.coordinates)
       ? complaint.location.coordinates
       : [];
@@ -835,6 +961,11 @@ const checkComplaintStreetView = async (req, res) => {
  */
 const getComplaintStreetViewImage = async (req, res) => {
   try {
+    const officerId = req.user && req.user.userId;
+    if (!officerId) {
+      return res.status(401).json({ message: 'Not authorized, officer identification missing' });
+    }
+
     const { id } = req.params;
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ message: 'Invalid complaint ID format' });
@@ -843,6 +974,12 @@ const getComplaintStreetViewImage = async (req, res) => {
     const complaint = await Complaint.findById(id);
     if (!complaint) {
       return res.status(404).json({ message: 'Complaint not found' });
+    }
+
+    if (!isOfficerAuthorizedForComplaint(complaint, officerId)) {
+      return res.status(403).json({
+        message: 'Access forbidden: complaint is assigned to another officer',
+      });
     }
 
     const coords = complaint.location && Array.isArray(complaint.location.coordinates)
@@ -912,7 +1049,7 @@ const getCommunityComplaints = async (req, res) => {
     const [rows, total] = await Promise.all([
       Complaint.find(filter)
         .select(
-          '_id category description imageUrl status priorityLevel priorityScore department ward zone supportCount supporters duplicateCheck createdAt'
+          '_id category description imageUrl status priorityLevel priorityScore department ward zone areaName supportCount supporters duplicateCheck createdAt'
         )
         .sort({ priorityScore: -1, createdAt: 1 })
         .skip(skip)
@@ -937,12 +1074,13 @@ const getCommunityComplaints = async (req, res) => {
         department: obj.department || 'General Municipal Department',
         ward: obj.ward || 'Unassigned',
         zone: obj.zone || 'Unassigned',
+        locationLabel: routingService.formatCommunityLocation(obj),
         supportCount: typeof obj.supportCount === 'number' ? obj.supportCount : 0,
         duplicateCheck: obj.duplicateCheck
           ? {
-              isDuplicate: Boolean(obj.duplicateCheck.isDuplicate),
-              duplicateOf: obj.duplicateCheck.duplicateOf || null,
-            }
+            isDuplicate: Boolean(obj.duplicateCheck.isDuplicate),
+            duplicateOf: obj.duplicateCheck.duplicateOf || null,
+          }
           : { isDuplicate: false, duplicateOf: null },
         createdAt: obj.createdAt,
         supportedByCurrentUser,
@@ -969,6 +1107,303 @@ const getCommunityComplaints = async (req, res) => {
   }
 };
 
+/**
+ * Allow an authenticated citizen to withdraw their own complaint in early stages
+ * (Reported or Verified) while preserving the original complaint record.
+ * Access: Private (Citizen only, owner only)
+ */
+const withdrawComplaint = async (req, res) => {
+  try {
+    const citizenId = req.user && req.user.userId;
+    if (!citizenId) {
+      return res.status(401).json({
+        message: 'Not authorized, citizen identification missing',
+      });
+    }
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const rawReason = req.body && req.body.reason;
+    if (rawReason !== undefined && typeof rawReason !== 'string') {
+      return res.status(400).json({
+        message: 'Withdrawal reason must be a string',
+      });
+    }
+    const trimmedReason = typeof rawReason === 'string' ? rawReason.trim() : '';
+    if (trimmedReason.length > 500) {
+      return res.status(400).json({
+        message: 'Withdrawal reason must be 500 characters or fewer',
+      });
+    }
+
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    if (!complaint.citizen || String(complaint.citizen) !== String(citizenId)) {
+      return res.status(403).json({
+        message: 'Forbidden: you can only withdraw your own complaints',
+      });
+    }
+
+    if (!WITHDRAWABLE_STATUSES.includes(complaint.status)) {
+      return res.status(409).json({
+        message:
+          'Complaint cannot be withdrawn after it has been assigned, started, resolved, or already withdrawn',
+      });
+    }
+
+    complaint.status = 'Withdrawn';
+    complaint.withdrawnBy = citizenId;
+    complaint.withdrawnAt = new Date();
+    if (trimmedReason) {
+      complaint.withdrawalReason = trimmedReason;
+    }
+
+    const updatedComplaint = await complaint.save();
+    return res.status(200).json(updatedComplaint);
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while withdrawing the complaint',
+    });
+  }
+};
+
+/**
+ * Pre-submission Google Street View availability check for citizens.
+ * Access: Private (Citizen only)
+ */
+const precheckStreetViewForCitizen = async (req, res) => {
+  try {
+    const lat = parseCoordinate(req.query?.latitude);
+    const lng = parseCoordinate(req.query?.longitude);
+
+    if (!streetViewService.isValidCoordinates(lat, lng)) {
+      return res.status(400).json({
+        message: 'Valid latitude and longitude coordinates are required',
+      });
+    }
+
+    const [svResult, areaName] = await Promise.all([
+      streetViewService.checkStreetViewAvailability(lat, lng),
+      routingService.resolveAreaName(lat, lng).catch(() => null),
+    ]);
+
+    return res.status(200).json({
+      status: svResult.status,
+      available: svResult.available,
+      imageryDate: svResult.imageryDate || null,
+      panoId: svResult.panoId || null,
+      distanceMeters:
+        typeof svResult.distanceMeters === 'number' ? svResult.distanceMeters : null,
+      referenceUrl: svResult.referenceUrl || null,
+      previewImageProxyUrl: svResult.available
+        ? `/api/complaints/precheck/street-view/image?latitude=${encodeURIComponent(
+          lat
+        )}&longitude=${encodeURIComponent(lng)}${svResult.panoId ? `&pano=${encodeURIComponent(svResult.panoId)}` : ''
+        }`
+        : null,
+      areaName: areaName || null,
+      note: svResult.note,
+      error: svResult.error || null,
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while checking Street View availability',
+    });
+  }
+};
+
+/**
+ * Pre-submission Street View Static image proxy for citizens.
+ * Keeps GOOGLE_MAPS_API_KEY strictly on the server.
+ * Access: Private (Citizen only)
+ */
+const getPrecheckStreetViewImage = async (req, res) => {
+  try {
+    const lat = parseCoordinate(req.query?.latitude);
+    const lng = parseCoordinate(req.query?.longitude);
+
+    if (!streetViewService.isValidCoordinates(lat, lng)) {
+      return res.status(400).json({
+        message: 'Valid latitude and longitude coordinates are required',
+      });
+    }
+
+    const panoId =
+      typeof req.query?.pano === 'string' && req.query.pano.trim() ? req.query.pano.trim() : undefined;
+    const imgResult = await streetViewService.fetchStreetViewImageBuffer(lat, lng, { panoId });
+    if (!imgResult.ok) {
+      return res.status(imgResult.statusCode || 502).json({
+        message: imgResult.error || 'Street View image unavailable',
+      });
+    }
+
+    res.set('Content-Type', imgResult.contentType || 'image/jpeg');
+    res.set('Cache-Control', 'private, max-age=300');
+    return res.status(200).send(imgResult.buffer);
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while retrieving Street View image',
+    });
+  }
+};
+
+/**
+ * Pre-submission duplicate check within 100 metres of active complaints.
+ * Excludes Withdrawn and Resolved complaints and omits private citizen fields.
+ * Access: Private (Citizen only)
+ */
+const precheckDuplicatesForCitizen = async (req, res) => {
+  try {
+    const lat = parseCoordinate(req.body?.latitude);
+    const lng = parseCoordinate(req.body?.longitude);
+    const rawCategory = req.body?.category;
+    const trimmedCategory =
+      typeof rawCategory === 'string' && rawCategory.trim() ? rawCategory.trim() : undefined;
+
+    if (!streetViewService.isValidCoordinates(lat, lng)) {
+      return res.status(400).json({
+        message: 'Valid latitude and longitude coordinates are required',
+      });
+    }
+
+    const duplicateQuery = {
+      status: { $in: ACTIVE_STATUSES },
+      location: {
+        $near: {
+          $geometry: {
+            type: 'Point',
+            coordinates: [lng, lat],
+          },
+          $maxDistance: DUPLICATE_RADIUS_METERS,
+        },
+      },
+    };
+
+    if (trimmedCategory) {
+      duplicateQuery.category = trimmedCategory;
+    }
+
+    const rows = await Complaint.find(duplicateQuery).select(
+      '_id category status description location areaName ward zone createdAt'
+    );
+
+    const matches = formatPublicDuplicateMatches(rows, lat, lng);
+    const hasDuplicates = matches.length > 0;
+
+    return res.status(200).json({
+      hasDuplicates,
+      message: hasDuplicates
+        ? 'A similar complaint may already have been reported nearby.'
+        : 'No similar active complaint was found nearby. You can continue.',
+      matches,
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while checking for nearby duplicate complaints',
+    });
+  }
+};
+
+const submitComplaintFeedback = async (req, res) => {
+  try {
+    const citizenId = req.user && req.user.userId;
+    if (!citizenId) {
+      return res.status(401).json({
+        message: 'Not authorized, citizen identification missing',
+      });
+    }
+
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        message: 'Invalid complaint ID format',
+      });
+    }
+
+    const rawRating = req.body && req.body.rating;
+    const rating = typeof rawRating === 'number' ? rawRating : Number(rawRating);
+    if (
+      typeof rawRating === 'boolean' ||
+      rawRating === null ||
+      rawRating === '' ||
+      !Number.isInteger(rating) ||
+      rating < 1 ||
+      rating > 5
+    ) {
+      return res.status(400).json({
+        message: 'Rating must be an integer between 1 and 5',
+      });
+    }
+
+    const rawComment = req.body && req.body.comment;
+    if (rawComment !== undefined && rawComment !== null && typeof rawComment !== 'string') {
+      return res.status(400).json({
+        message: 'Feedback comment must be a string',
+      });
+    }
+    const trimmedComment = typeof rawComment === 'string' ? rawComment.trim() : '';
+    if (trimmedComment.length > 500) {
+      return res.status(400).json({
+        message: 'Feedback comment must be 500 characters or fewer',
+      });
+    }
+
+    const complaint = await Complaint.findById(id);
+    if (!complaint) {
+      return res.status(404).json({
+        message: 'Complaint not found',
+      });
+    }
+
+    if (!complaint.citizen || String(complaint.citizen) !== String(citizenId)) {
+      return res.status(403).json({
+        message: 'Forbidden: you can only submit feedback for your own complaints',
+      });
+    }
+
+    if (complaint.status !== 'Resolved') {
+      return res.status(409).json({
+        message: 'Feedback can only be submitted for resolved complaints',
+      });
+    }
+
+    if (complaint.feedback && typeof complaint.feedback.rating === 'number') {
+      return res.status(409).json({
+        message: 'Feedback has already been submitted for this complaint',
+      });
+    }
+
+    complaint.feedback = {
+      rating,
+      comment: trimmedComment || undefined,
+      submittedBy: citizenId,
+      submittedAt: new Date(),
+    };
+
+    const updatedComplaint = await complaint.save();
+
+    return res.status(200).json({
+      message: 'Thank you for your feedback!',
+      complaintId: updatedComplaint._id,
+      feedback: updatedComplaint.feedback,
+    });
+  } catch {
+    return res.status(500).json({
+      message: 'An error occurred while submitting feedback',
+    });
+  }
+};
+
 module.exports = {
   createComplaint,
   getMyComplaints,
@@ -979,9 +1414,14 @@ module.exports = {
   assignComplaint,
   startComplaint,
   resolveComplaint,
+  withdrawComplaint,
   supportComplaint,
   checkComplaintStreetView,
   getComplaintStreetViewImage,
+  precheckStreetViewForCitizen,
+  getPrecheckStreetViewImage,
+  precheckDuplicatesForCitizen,
+  submitComplaintFeedback,
 };
 
 

@@ -9,6 +9,32 @@ const STEPS = [
 ];
 
 export default function ComplaintLifecycleTracker({ status, complaint }) {
+  if ((status || '').toLowerCase() === 'withdrawn') {
+    return (
+      <div className="lifecycle-tracker">
+        <div className="tracker-withdrawn-card">
+          <div className="tracker-withdrawn-header">
+            <span className="status-pill status-withdrawn">Withdrawn</span>
+            {complaint?.withdrawnAt && (
+              <span className="step-time">
+                Withdrawn on {new Date(complaint.withdrawnAt).toLocaleDateString()}
+              </span>
+            )}
+          </div>
+          <p className="tracker-withdrawn-desc">
+            This complaint was withdrawn by the reporting citizen before assignment and is no
+            longer in the active municipal queue.
+          </p>
+          {complaint?.withdrawalReason && (
+            <p className="tracker-withdrawn-reason">
+              <strong>Reason:</strong> {complaint.withdrawalReason}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const currentStepIndex = STEPS.findIndex(
     (step) => step.key.toLowerCase() === (status || '').toLowerCase()
   );

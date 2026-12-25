@@ -1,20 +1,68 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { assignComplaint } from '../services/api';
 
 const SUGGESTED_TEAMS = [
-  { name: 'Road Maintenance Crew Alpha', id: 'TEAM-ROAD-01' },
-  { name: 'Sanitation & Waste Squad B', id: 'TEAM-SAN-02' },
-  { name: 'Water & Drainage Unit C', id: 'TEAM-WAT-03' },
-  { name: 'Electrical & Streetlight Team D', id: 'TEAM-ELC-04' },
+  { name: 'Road Maintenance Crew', id: 'TEAM-ROAD-01' },
+  { name: 'Sanitation & Waste Team', id: 'TEAM-SAN-02' },
+  { name: 'Water Supply Team', id: 'TEAM-WAT-03' },
+  { name: 'Drainage Maintenance Team', id: 'TEAM-DRN-04' },
+  { name: 'Electrical & Streetlight Team', id: 'TEAM-ELC-05' },
+  { name: 'General Municipal Team', id: 'TEAM-GEN-06' },
 ];
 
-export default function AssignStaffModal({ isOpen, onClose, complaint, onAssignSuccess }) {
+export const getRecommendedTeamForCategory = (complaint = {}) => {
+  const categoryText = `${complaint?.category || ''} ${complaint?.aiDetection?.primaryIssue || ''}`
+    .toLowerCase()
+    .trim();
+
+  if (categoryText.includes('pothole') || categoryText.includes('road')) {
+    return SUGGESTED_TEAMS[0];
+  }
+  if (categoryText.includes('garbage') || categoryText.includes('waste')) {
+    return SUGGESTED_TEAMS[1];
+  }
+  if (categoryText.includes('water_leakage') || categoryText.includes('water leakage') || categoryText.includes('water supply')) {
+    return SUGGESTED_TEAMS[2];
+  }
+  if (categoryText.includes('drainage')) {
+    return SUGGESTED_TEAMS[3];
+  }
+  if (categoryText.includes('streetlight') || categoryText.includes('electrical') || categoryText.includes('light')) {
+    return SUGGESTED_TEAMS[4];
+  }
+  return SUGGESTED_TEAMS[5];
+};
+
+export default function AssignStaffModal({
+  isOpen,
+  onClose,
+  complaint,
+  onSuccess,
+  onAssignSuccess,
+}) {
   const [assignedTeamName, setAssignedTeamName] = useState('');
   const [assignedTeamId, setAssignedTeamId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const lastComplaintIdRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen || !complaint?._id) {
+      lastComplaintIdRef.current = null;
+      return;
+    }
+    if (lastComplaintIdRef.current !== complaint._id) {
+      const recommended = getRecommendedTeamForCategory(complaint);
+      setAssignedTeamName(recommended.name);
+      setAssignedTeamId(recommended.id);
+      setError(null);
+      lastComplaintIdRef.current = complaint._id;
+    }
+  }, [isOpen, complaint]);
 
   if (!isOpen || !complaint) return null;
+
+  const recommendedTeam = getRecommendedTeamForCategory(complaint);
 
   const handleQuickSelect = (team) => {
     setAssignedTeamName(team.name);
@@ -26,6 +74,7 @@ export default function AssignStaffModal({ isOpen, onClose, complaint, onAssignS
     setAssignedTeamName('');
     setAssignedTeamId('');
     setError(null);
+    lastComplaintIdRef.current = null;
     onClose();
   };
 
@@ -52,7 +101,15 @@ export default function AssignStaffModal({ isOpen, onClose, complaint, onAssignS
       }
 
       const updatedComplaint = await assignComplaint(complaint._id, payload);
-      onAssignSuccess(updatedComplaint);
+      const notifyParent =
+        typeof onAssignSuccess === 'function'
+          ? onAssignSuccess
+          : typeof onSuccess === 'function'
+            ? onSuccess
+            : null;
+      if (notifyParent) {
+        notifyParent(updatedComplaint);
+      }
       handleClose();
     } catch (err) {
       setError(err.message || 'Failed to assign complaint to municipal field team.');
@@ -124,20 +181,25 @@ export default function AssignStaffModal({ isOpen, onClose, complaint, onAssignS
 
         <form onSubmit={handleSubmit} className="assign-form">
           <div className="form-group">
-            <label>Quick-Fill Municipal Crew (Optional)</label>
+            <label>
+              Quick-Fill Municipal Crew (Recommended: <strong>{recommendedTeam.name}</strong>)
+            </label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '4px' }}>
-              {SUGGESTED_TEAMS.map((team) => (
-                <button
-                  key={team.id}
-                  type="button"
-                  className="btn-secondary"
-                  style={{ padding: '6px 10px', fontSize: '12px' }}
-                  onClick={() => handleQuickSelect(team)}
-                  disabled={isSubmitting}
-                >
-                  {team.name}
-                </button>
-              ))}
+              {SUGGESTED_TEAMS.map((team) => {
+                const isRecommended = team.id === recommendedTeam.id;
+                return (
+                  <button
+                    key={team.id}
+                    type="button"
+                    className={isRecommended ? 'btn-teal' : 'btn-secondary'}
+                    style={{ padding: '6px 10px', fontSize: '12px' }}
+                    onClick={() => handleQuickSelect(team)}
+                    disabled={isSubmitting}
+                  >
+                    {team.name}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
