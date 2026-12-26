@@ -260,20 +260,38 @@ const createComplaint = async (req, res) => {
     let aiDetectionData;
     let aiSeverityValue;
     let aiAnalysisStatus = 'unavailable';
+    let aiDerivedCategory;
     if (aiResult && aiResult.available === true && aiResult.supportsCivicDetection === true) {
       const hasDetectedIssue = Boolean(aiResult.primaryIssue)
         || (Array.isArray(aiResult.detections) && aiResult.detections.length > 0);
       aiAnalysisStatus = hasDetectedIssue ? 'issue_detected' : 'no_issue_detected';
+
+      const aiRouting =
+        hasDetectedIssue && typeof routingService.resolveAiRouting === 'function'
+          ? routingService.resolveAiRouting(aiResult.primaryIssue, aiResult.confidence)
+          : null;
+      const suggestedCategory = aiRouting ? aiRouting.category : aiResult.mappedCategory;
+      if (aiRouting && aiRouting.category) {
+        aiDerivedCategory = aiRouting.category;
+      } else if (aiResult.mappedCategory) {
+        aiDerivedCategory = aiResult.mappedCategory;
+      }
+      const isLowConfidence = Boolean(
+        aiRouting ? aiRouting.isLowConfidence : aiResult.isLowConfidence
+      );
+
       aiDetectionData = {
         detectedObject: aiResult.primaryIssue || undefined,
         primaryIssue: aiResult.primaryIssue || undefined,
-        suggestedCategory: aiResult.mappedCategory || undefined,
+        suggestedCategory: suggestedCategory || undefined,
         confidence: typeof aiResult.confidence === 'number' ? aiResult.confidence : undefined,
         detections: Array.isArray(aiResult.detections) ? aiResult.detections : [],
         severityScore: typeof aiResult.severityScore === 'number' ? aiResult.severityScore : undefined,
         severityExplanation: aiResult.severityExplanation || undefined,
         modelVersion: aiResult.modelVersion || undefined,
         supportsCivicDetection: true,
+        isLowConfidence,
+        needsManualVerification: !hasDetectedIssue || isLowConfidence,
         analyzedAt: new Date(),
       };
       if (aiResult.aiSeverity) {
@@ -283,6 +301,9 @@ const createComplaint = async (req, res) => {
       aiAnalysisStatus = 'unsupported_model';
     }
 
+    // Preserve explicit citizen-selected category; otherwise derive from valid AI prediction
+    const effectiveCategory = trimmedCategory || aiDerivedCategory || undefined;
+
     // Compute deterministic department, ward, and zone routing (non-blocking)
     let routing = {
       department: routingService.DEFAULT_DEPARTMENT,
@@ -291,12 +312,12 @@ const createComplaint = async (req, res) => {
     };
     try {
       routing = routingService.routeComplaint({
-        category: trimmedCategory,
+        category: effectiveCategory,
         latitude,
         longitude,
       });
-      if (trimmedCategory && typeof routingService.resolveDepartmentAsync === 'function') {
-        routing.department = await routingService.resolveDepartmentAsync(trimmedCategory);
+      if (effectiveCategory && typeof routingService.resolveDepartmentAsync === 'function') {
+        routing.department = await routingService.resolveDepartmentAsync(effectiveCategory);
       }
     } catch {
       // Routing failure must never prevent complaint submission
@@ -326,11 +347,11 @@ const createComplaint = async (req, res) => {
     }
 
     // Create complaint document with strictly server-controlled fields
-    // Citizen's selected category is preserved; AI mapping is stored only as suggestedCategory
+    // Citizen's explicit category is preserved; otherwise AI-detected category is used
     const complaint = new Complaint({
       citizen: citizenId,
       description: description.trim(),
-      category: trimmedCategory,
+      category: effectiveCategory,
       severity: severity || undefined,
       department: routing.department,
       ward: routing.ward,
@@ -551,6 +572,40 @@ const verifyComplaint = async (req, res) => {
       return res.status(409).json({
         message: 'Complaint cannot be verified in its current status',
       });
+    }
+
+    const { category: officerCategory, department: officerDepartment } = req.body || {};
+
+    if (officerCategory !== undefined && officerCategory !== null && typeof officerCategory !== 'string') {
+      return res.status(400).json({
+        message: 'Category must be a valid string',
+      });
+    }
+    if (officerDepartment !== undefined && officerDepartment !== null && typeof officerDepartment !== 'string') {
+      return res.status(400).json({
+        message: 'Department must be a valid string',
+      });
+    }
+
+    const trimmedOfficerCategory = typeof officerCategory === 'string' ? officerCategory.trim() : '';
+    const trimmedOfficerDepartment = typeof officerDepartment === 'string' ? officerDepartment.trim() : '';
+
+    if (trimmedOfficerCategory) {
+      complaint.category = trimmedOfficerCategory;
+      if (!trimmedOfficerDepartment) {
+        complaint.department =
+          typeof routingService.resolveDepartmentAsync === 'function'
+            ? await routingService.resolveDepartmentAsync(trimmedOfficerCategory)
+            : routingService.resolveDepartment(trimmedOfficerCategory);
+      }
+    }
+
+    if (trimmedOfficerDepartment) {
+      complaint.department = trimmedOfficerDepartment;
+    }
+
+    if (complaint.aiDetection && typeof complaint.aiDetection === 'object') {
+      complaint.aiDetection.needsManualVerification = false;
     }
 
     complaint.status = 'Verified';

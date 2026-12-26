@@ -118,6 +118,12 @@ const complaintSchema = new mongoose.Schema(
       supportsCivicDetection: {
         type: Boolean,
       },
+      isLowConfidence: {
+        type: Boolean,
+      },
+      needsManualVerification: {
+        type: Boolean,
+      },
       analyzedAt: {
         type: Date,
       },

@@ -299,4 +299,75 @@ describe('Phase D5: Admin Dashboard & Analytics', () => {
       process.env.JWT_SECRET = originalJwtSecret;
     }
   });
+
+  it('13. includes aiAnalysisStatus, aiDetection, and aiSeverity in /api/admin/complaints selection and response', async () => {
+    const originalJwtSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'phase_d5_test_secret';
+    const adminToken = jwt.sign(
+      { userId: new mongoose.Types.ObjectId().toString(), role: 'admin' },
+      process.env.JWT_SECRET
+    );
+
+    let capturedSelect = '';
+    const mockRows = [
+      {
+        _id: new mongoose.Types.ObjectId(),
+        category: 'Roads & Footpaths',
+        aiAnalysisStatus: 'issue_detected',
+        aiSeverity: 'High',
+        aiDetection: {
+          supportsCivicDetection: true,
+          primaryIssue: 'pothole',
+          confidence: 0.84,
+        },
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        aiAnalysisStatus: 'no_issue_detected',
+        aiDetection: { supportsCivicDetection: true, detections: [] },
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        aiAnalysisStatus: 'unavailable',
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        aiAnalysisStatus: 'unsupported_model',
+      },
+    ];
+
+    Complaint.find = () => ({
+      select: (fields) => {
+        capturedSelect = fields;
+        return {
+          sort: () => ({
+            skip: () => ({
+              limit: async () => mockRows,
+            }),
+          }),
+        };
+      },
+    });
+    Complaint.countDocuments = async () => mockRows.length;
+
+    const res = await dispatchJson(app, {
+      path: '/api/admin/complaints',
+      token: adminToken,
+    });
+
+    assert.equal(res.status, 200);
+    assert.match(capturedSelect, /\baiAnalysisStatus\b/);
+    assert.match(capturedSelect, /\baiDetection\b/);
+    assert.match(capturedSelect, /\baiSeverity\b/);
+    assert.equal(res.data.complaints.length, 4);
+    assert.equal(res.data.complaints[0].aiAnalysisStatus, 'issue_detected');
+    assert.equal(res.data.complaints[0].aiDetection.primaryIssue, 'pothole');
+    assert.equal(res.data.complaints[1].aiAnalysisStatus, 'no_issue_detected');
+    assert.equal(res.data.complaints[2].aiAnalysisStatus, 'unavailable');
+    assert.equal(res.data.complaints[3].aiAnalysisStatus, 'unsupported_model');
+
+    if (originalJwtSecret !== undefined) {
+      process.env.JWT_SECRET = originalJwtSecret;
+    }
+  });
 });

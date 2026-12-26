@@ -1,9 +1,42 @@
-const fs = require('fs');
+const gisService = require('./gisService');
 
 const DEFAULT_DEPARTMENT = 'General Municipal Department';
 const UNASSIGNED_VALUE = 'Unassigned';
+const LOW_CONFIDENCE_THRESHOLD = 0.5;
+
+const AI_CLASS_ROUTING = Object.freeze({
+  pothole: Object.freeze({
+    category: 'Road Damage',
+    department: 'Roads / Public Works Department',
+  }),
+  road_damage: Object.freeze({
+    category: 'Road Damage',
+    department: 'Roads / Public Works Department',
+  }),
+  garbage: Object.freeze({
+    category: 'Garbage',
+    department: 'Sanitation Department',
+  }),
+  water_leakage: Object.freeze({
+    category: 'Water Leakage',
+    department: 'Water Supply Department',
+  }),
+  broken_streetlight: Object.freeze({
+    category: 'Streetlight',
+    department: 'Electrical Department',
+  }),
+  drainage_issue: Object.freeze({
+    category: 'Drainage',
+    department: 'Drainage Maintenance Department',
+  }),
+});
 
 const CATEGORY_TO_DEPARTMENT = Object.freeze({
+  'Road Damage': 'Roads / Public Works Department',
+  Garbage: 'Sanitation Department',
+  'Water Leakage': 'Water Supply Department',
+  Streetlight: 'Electrical Department',
+  Drainage: 'Drainage Maintenance Department',
   'Roads & Footpaths': 'Roads / Public Works Department',
   'Garbage & Solid Waste': 'Sanitation Department',
   'Street Lighting': 'Electrical Department',
@@ -12,6 +45,27 @@ const CATEGORY_TO_DEPARTMENT = Object.freeze({
   'Parks & Public Spaces': 'Parks & Horticulture Department',
   Other: DEFAULT_DEPARTMENT,
 });
+
+const resolveAiRouting = (civicClass, confidence = null) => {
+  if (typeof civicClass !== 'string' || !civicClass.trim()) {
+    return null;
+  }
+  const normalized = civicClass.trim().toLowerCase().replace(/\s+/g, '_');
+  const match = AI_CLASS_ROUTING[normalized];
+  if (!match) {
+    return null;
+  }
+  const isLowConfidence =
+    typeof confidence === 'number' &&
+    Number.isFinite(confidence) &&
+    confidence < LOW_CONFIDENCE_THRESHOLD;
+  return {
+    category: match.category,
+    department: match.department,
+    isLowConfidence,
+    needsManualVerification: isLowConfidence,
+  };
+};
 
 const resolveDepartment = (category) => {
   if (typeof category !== 'string' || !category.trim()) {
@@ -66,24 +120,6 @@ const pointInGeometry = (lng, lat, geometry) => {
 };
 
 /**
- * Load optional authoritative GeoJSON ward/zone boundaries if configured via
- * WARD_ZONE_BOUNDARIES_PATH. Returns null when no boundary file is configured.
- */
-const loadConfiguredBoundaries = () => {
-  const filePath = process.env.WARD_ZONE_BOUNDARIES_PATH;
-  if (typeof filePath !== 'string' || !filePath.trim()) {
-    return null;
-  }
-  try {
-    const raw = fs.readFileSync(filePath.trim(), 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed?.features) ? parsed.features : null;
-  } catch {
-    return null;
-  }
-};
-
-/**
  * Identify ward and zone from complaint coordinates using authoritative GIS
  * boundary features when available; otherwise return explicit 'Unassigned'.
  */
@@ -92,24 +128,32 @@ const resolveWardAndZone = (latitude, longitude, options = {}) => {
     return { ward: UNASSIGNED_VALUE, zone: UNASSIGNED_VALUE };
   }
 
-  const features = Array.isArray(options.boundaries)
-    ? options.boundaries
-    : loadConfiguredBoundaries();
-
-  if (!features || features.length === 0) {
+  if (Array.isArray(options.boundaries)) {
+    if (options.boundaries.length === 0) {
+      return { ward: UNASSIGNED_VALUE, zone: UNASSIGNED_VALUE };
+    }
+    for (const feature of options.boundaries) {
+      if (pointInGeometry(longitude, latitude, feature?.geometry)) {
+        const props = feature.properties || {};
+        const ward =
+          typeof props.ward === 'string' && props.ward.trim()
+            ? props.ward.trim()
+            : typeof props.name === 'string' && props.name.trim()
+              ? props.name.trim()
+              : UNASSIGNED_VALUE;
+        const zone =
+          typeof props.zone === 'string' && props.zone.trim()
+            ? props.zone.trim()
+            : typeof props.name === 'string' && props.name.trim()
+              ? props.name.trim()
+              : UNASSIGNED_VALUE;
+        return { ward, zone };
+      }
+    }
     return { ward: UNASSIGNED_VALUE, zone: UNASSIGNED_VALUE };
   }
 
-  for (const feature of features) {
-    if (pointInGeometry(longitude, latitude, feature?.geometry)) {
-      const props = feature.properties || {};
-      const ward = typeof props.ward === 'string' && props.ward.trim() ? props.ward.trim() : UNASSIGNED_VALUE;
-      const zone = typeof props.zone === 'string' && props.zone.trim() ? props.zone.trim() : UNASSIGNED_VALUE;
-      return { ward, zone };
-    }
-  }
-
-  return { ward: UNASSIGNED_VALUE, zone: UNASSIGNED_VALUE };
+  return gisService.resolveWardAndZone(latitude, longitude, options);
 };
 
 /**
@@ -241,9 +285,12 @@ const resolveDepartmentAsync = async (category, options = {}) => {
 };
 
 module.exports = {
+  AI_CLASS_ROUTING,
   CATEGORY_TO_DEPARTMENT,
   DEFAULT_DEPARTMENT,
+  LOW_CONFIDENCE_THRESHOLD,
   UNASSIGNED_VALUE,
+  resolveAiRouting,
   resolveDepartment,
   resolveDepartmentAsync,
   resolveWardAndZone,

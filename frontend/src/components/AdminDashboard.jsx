@@ -9,13 +9,20 @@ const PRIORITY_OPTIONS = ['Critical', 'High', 'Medium', 'Low'];
 const DEPARTMENT_OPTIONS = [
   'Roads / Public Works Department',
   'Sanitation Department',
+  'Water Supply Department',
   'Electrical Department',
+  'Drainage Maintenance Department',
   'Water Supply / Drainage Department',
   'Traffic & Signage Department',
   'Parks & Horticulture Department',
   'General Municipal Department',
 ];
 const CATEGORY_OPTIONS = [
+  'Road Damage',
+  'Garbage',
+  'Water Leakage',
+  'Streetlight',
+  'Drainage',
   'Roads & Footpaths',
   'Garbage & Solid Waste',
   'Street Lighting',
@@ -24,6 +31,23 @@ const CATEGORY_OPTIONS = [
   'Parks & Public Spaces',
   'Other',
 ];
+
+const ALLOWED_AI_SEVERITIES = new Set(['low', 'medium', 'high', 'critical']);
+
+const formatAiIssueLabel = (issue) => {
+  if (typeof issue !== 'string' || !issue.trim()) return null;
+  return issue
+    .trim()
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+};
+
+const formatAiConfidence = (confidence) => {
+  if (typeof confidence !== 'number' || !Number.isFinite(confidence)) return null;
+  const pct = confidence <= 1 ? confidence * 100 : confidence;
+  return `${pct.toFixed(1)}%`;
+};
 
 function BreakdownCard({ title, items, total }) {
   const safeTotal = total > 0 ? total : 1;
@@ -393,6 +417,7 @@ export default function AdminDashboard({
                       <tr>
                         <th>ID</th>
                         <th>Category</th>
+                        <th>AI Detection</th>
                         <th>Status</th>
                         <th>Priority</th>
                         <th>Department</th>
@@ -408,10 +433,59 @@ export default function AdminDashboard({
                         const statusKey = (c.status || 'Reported').toLowerCase().replace(/\s+/g, '-');
                         const prio = c.priorityLevel || 'Medium';
                         const prioKey = prio.toLowerCase();
+                        const ai = c.aiDetection;
+                        const detections = Array.isArray(ai?.detections) ? ai.detections : [];
+                        const topDet = detections.length > 0 ? detections[0] : null;
+                        const detectedLabel = formatAiIssueLabel(
+                          ai?.primaryIssue || ai?.detectedObject || topDet?.className
+                        );
+                        const confidenceText = formatAiConfidence(
+                          typeof ai?.confidence === 'number' ? ai.confidence : topDet?.confidence
+                        );
+                        const aiSev = typeof c.aiSeverity === 'string' ? c.aiSeverity : null;
+                        const aiSevKey =
+                          aiSev && ALLOWED_AI_SEVERITIES.has(aiSev.toLowerCase())
+                            ? aiSev.toLowerCase()
+                            : null;
+                        const isDetected = ai?.supportsCivicDetection === true && Boolean(detectedLabel);
+                        const isNoIssue =
+                          !isDetected &&
+                          (c.aiAnalysisStatus === 'no_issue_detected' ||
+                            ai?.supportsCivicDetection === true);
+                        const isUnsupported =
+                          !isDetected && !isNoIssue && c.aiAnalysisStatus === 'unsupported_model';
+
                         return (
                           <tr key={c._id}>
                             <td><code>#{String(c._id).slice(-6)}</code></td>
-                            <td>{c.category || c.aiDetection?.primaryIssue || 'Civic Issue'}</td>
+                            <td>{c.category || 'Uncategorized'}</td>
+                            <td>
+                              {isDetected ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                  <span style={{ fontWeight: 600 }}>
+                                    {detectedLabel}
+                                    {confidenceText ? ` (${confidenceText})` : ''}
+                                  </span>
+                                  {aiSev && aiSevKey && (
+                                    <span className={`severity-pill severity-${aiSevKey}`}>
+                                      {aiSev}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : isNoIssue ? (
+                                <span className="ai-status-pill ai-status-none">
+                                  No Issue Detected
+                                </span>
+                              ) : isUnsupported ? (
+                                <span className="ai-status-pill ai-status-unavailable">
+                                  Unsupported Model
+                                </span>
+                              ) : (
+                                <span className="ai-status-pill ai-status-unavailable">
+                                  AI Analysis Unavailable
+                                </span>
+                              )}
+                            </td>
                             <td>
                               <span className={`status-pill status-${statusKey}`}>
                                 {c.status || 'Reported'}

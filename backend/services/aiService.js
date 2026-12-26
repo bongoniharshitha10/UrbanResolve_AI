@@ -1,15 +1,14 @@
+const { AI_CLASS_ROUTING, LOW_CONFIDENCE_THRESHOLD } = require('./routingService');
+
 const DEFAULT_AI_SERVICE_URL = 'http://127.0.0.1:8000';
 const DEFAULT_TIMEOUT_MS = 8000;
 const ALLOWED_AI_SEVERITIES = ['Low', 'Medium', 'High', 'Critical'];
 
-const CIVIC_CLASS_TO_CATEGORY = Object.freeze({
-  pothole: 'Roads & Footpaths',
-  road_damage: 'Roads & Footpaths',
-  garbage: 'Garbage & Solid Waste',
-  water_leakage: 'Drainage & Water Supply',
-  drainage_issue: 'Drainage & Water Supply',
-  broken_streetlight: 'Street Lighting',
-});
+const CIVIC_CLASS_TO_CATEGORY = Object.freeze(
+  Object.fromEntries(
+    Object.entries(AI_CLASS_ROUTING).map(([cls, info]) => [cls, info.category])
+  )
+);
 
 const getAiServiceUrl = () => {
   const configured = process.env.AI_SERVICE_URL;
@@ -130,17 +129,26 @@ const detectCivicIssue = async (imageBuffer, options = {}) => {
       : [];
 
     const hasDetection = Boolean(primaryIssue) || detections.length > 0;
+    const confidence =
+      typeof data.top_confidence === 'number' && Number.isFinite(data.top_confidence)
+        ? data.top_confidence
+        : null;
+    const normalizedIssue = primaryIssue ? primaryIssue.toLowerCase().replace(/\s+/g, '_') : null;
+    const mappedRouting = normalizedIssue ? AI_CLASS_ROUTING[normalizedIssue] || null : null;
+    const isLowConfidence =
+      hasDetection &&
+      typeof confidence === 'number' &&
+      confidence < LOW_CONFIDENCE_THRESHOLD;
 
     return {
       available: true,
       supportsCivicDetection: true,
       status: hasDetection ? 'issue_detected' : 'no_issue_detected',
       primaryIssue,
-      mappedCategory: mapCivicClassToCategory(primaryIssue),
-      confidence:
-        typeof data.top_confidence === 'number' && Number.isFinite(data.top_confidence)
-          ? data.top_confidence
-          : null,
+      mappedCategory: mappedRouting ? mappedRouting.category : null,
+      mappedDepartment: mappedRouting ? mappedRouting.department : null,
+      isLowConfidence,
+      confidence,
       aiSeverity,
       severityScore:
         typeof data.severity_score === 'number' && Number.isFinite(data.severity_score)

@@ -229,7 +229,11 @@ export default function CitizenDashboard({
 
   const handleConfirmFeedback = async (e) => {
     e.preventDefault();
-    if (!feedbackTarget?._id) return;
+    if (feedbackBusy || !feedbackTarget?._id) return;
+    if (!Number.isInteger(feedbackRating) || feedbackRating < 1 || feedbackRating > 5) {
+      setFeedbackError('Please select a rating between 1 and 5 stars.');
+      return;
+    }
     setFeedbackBusy(true);
     setFeedbackError(null);
     try {
@@ -259,7 +263,7 @@ export default function CitizenDashboard({
 
   const handleConfirmWithdraw = async (e) => {
     e.preventDefault();
-    if (!withdrawTarget?._id) return;
+    if (withdrawBusy || !withdrawTarget?._id) return;
     setWithdrawBusy(true);
     setWithdrawError(null);
     try {
@@ -311,14 +315,14 @@ export default function CitizenDashboard({
         prev.map((c) =>
           c._id === complaintId
             ? {
-                ...c,
-                supportCount:
-                  typeof res?.supportCount === 'number' ? res.supportCount : (c.supportCount || 0) + 1,
-                priorityScore:
-                  typeof res?.priorityScore === 'number' ? res.priorityScore : c.priorityScore,
-                priorityLevel: res?.priorityLevel || c.priorityLevel,
-                supportedByCurrentUser: true,
-              }
+              ...c,
+              supportCount:
+                typeof res?.supportCount === 'number' ? res.supportCount : (c.supportCount || 0) + 1,
+              priorityScore:
+                typeof res?.priorityScore === 'number' ? res.priorityScore : c.priorityScore,
+              priorityLevel: res?.priorityLevel || c.priorityLevel,
+              supportedByCurrentUser: true,
+            }
             : c
         )
       );
@@ -899,22 +903,22 @@ export default function CitizenDashboard({
 
       {withdrawTarget && (
         <div
-          className="modal-overlay"
+          className="modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="withdraw-modal-title"
           onClick={closeWithdrawDialog}
         >
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2 id="withdraw-modal-title">Withdraw Complaint</h2>
               <button
                 type="button"
-                className="close-btn"
+                className="modal-close-btn"
                 onClick={closeWithdrawDialog}
                 aria-label="Close withdrawal confirmation"
               >
-                ×
+                ✕
               </button>
             </div>
             <form onSubmit={handleConfirmWithdraw} className="modal-form">
@@ -968,22 +972,22 @@ export default function CitizenDashboard({
 
       {feedbackTarget && (
         <div
-          className="modal-overlay"
+          className="modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="feedback-modal-title"
           onClick={closeFeedbackDialog}
         >
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2 id="feedback-modal-title">Rate Complaint Resolution</h2>
               <button
                 type="button"
-                className="close-btn"
+                className="modal-close-btn"
                 onClick={closeFeedbackDialog}
                 aria-label="Close feedback dialog"
               >
-                ×
+                ✕
               </button>
             </div>
             <form onSubmit={handleConfirmFeedback} className="modal-form">

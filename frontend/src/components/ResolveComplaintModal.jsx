@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import { resolveComplaint } from '../services/api';
 
-export default function ResolveComplaintModal({ isOpen, onClose, complaint, onResolveSuccess }) {
+export default function ResolveComplaintModal({
+  isOpen,
+  onClose,
+  complaint,
+  onSuccess,
+  onResolveSuccess,
+}) {
   const [resolutionNote, setResolutionNote] = useState('');
   const [resolvedImageUrl, setResolvedImageUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -11,6 +17,7 @@ export default function ResolveComplaintModal({ isOpen, onClose, complaint, onRe
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError(null);
 
     setIsSubmitting(true);
@@ -33,8 +40,18 @@ export default function ResolveComplaintModal({ isOpen, onClose, complaint, onRe
       const updatedComplaint = await resolveComplaint(complaint._id, payload);
       setResolutionNote('');
       setResolvedImageUrl('');
-      onResolveSuccess(updatedComplaint);
-      onClose();
+      const notifySuccess =
+        typeof onSuccess === 'function'
+          ? onSuccess
+          : typeof onResolveSuccess === 'function'
+            ? onResolveSuccess
+            : null;
+      if (notifySuccess) {
+        notifySuccess(updatedComplaint);
+      }
+      if (typeof onClose === 'function') {
+        onClose();
+      }
     } catch (err) {
       setError(err.message || 'Failed to submit resolution.');
     } finally {

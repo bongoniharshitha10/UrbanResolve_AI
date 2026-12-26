@@ -187,7 +187,7 @@ describe('Phase C (Steps 2 & 3): Backend AI Service & Controller Integration', (
       assert.equal(res.data.complaint.aiSeverity, 'High');
       assert.equal(res.data.complaint.aiDetection.detectedObject, 'pothole');
       assert.equal(res.data.complaint.aiDetection.primaryIssue, 'pothole');
-      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Roads & Footpaths');
+      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Road Damage');
       assert.equal(res.data.complaint.aiDetection.confidence, 0.91);
       assert.equal(res.data.complaint.aiDetection.severityScore, 7.4);
       assert.equal(
@@ -430,7 +430,7 @@ describe('Phase C (Steps 2 & 3): Backend AI Service & Controller Integration', (
       assert.equal(res.status, 201);
       assert.equal(res.data.complaint.category, 'Other');
       assert.equal(res.data.complaint.aiDetection.primaryIssue, 'garbage');
-      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Garbage & Solid Waste');
+      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Garbage');
     } finally {
       global.fetch = originalFetch;
     }

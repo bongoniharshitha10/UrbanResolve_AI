@@ -265,7 +265,7 @@ const getAdminComplaints = async (req, res) => {
     const [complaints, total] = await Promise.all([
       Complaint.find(filter)
         .select(
-          '_id description category severity status department ward zone priorityScore priorityLevel supportCount duplicateCheck aiDetection aiSeverity locationVerification assignedTeamName feedback.rating feedback.comment feedback.submittedAt createdAt resolvedAt'
+          '_id description category severity status department ward zone priorityScore priorityLevel supportCount duplicateCheck aiDetection aiSeverity aiAnalysisStatus locationVerification assignedTeamName feedback.rating feedback.comment feedback.submittedAt createdAt resolvedAt'
         )
         .sort(sortSpec)
         .skip(skip)
@@ -836,8 +836,8 @@ const createAdminDepartment = async (req, res) => {
 
     const categories = Array.isArray(rawCategories)
       ? rawCategories
-          .filter((c) => typeof c === 'string' && c.trim())
-          .map((c) => c.trim())
+        .filter((c) => typeof c === 'string' && c.trim())
+        .map((c) => c.trim())
       : [];
 
     const department = new Department({

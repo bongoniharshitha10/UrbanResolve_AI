@@ -13,6 +13,38 @@ import ComplaintAiInsights from './ComplaintAiInsights';
 import AssignStaffModal from './AssignStaffModal';
 import ResolveComplaintModal from './ResolveComplaintModal';
 
+const VERIFY_CATEGORY_TO_DEPT = {
+  'Road Damage': 'Roads / Public Works Department',
+  Garbage: 'Sanitation Department',
+  'Water Leakage': 'Water Supply Department',
+  Streetlight: 'Electrical Department',
+  Drainage: 'Drainage Maintenance Department',
+  'Roads & Footpaths': 'Roads / Public Works Department',
+  'Garbage & Solid Waste': 'Sanitation Department',
+  'Street Lighting': 'Electrical Department',
+  'Drainage & Water Supply': 'Water Supply / Drainage Department',
+  Other: 'General Municipal Department',
+};
+
+const VERIFY_CATEGORY_OPTIONS = [
+  'Road Damage',
+  'Garbage',
+  'Water Leakage',
+  'Streetlight',
+  'Drainage',
+  'Other',
+];
+
+const VERIFY_DEPARTMENT_OPTIONS = [
+  'Roads / Public Works Department',
+  'Sanitation Department',
+  'Water Supply Department',
+  'Electrical Department',
+  'Drainage Maintenance Department',
+  'Water Supply / Drainage Department',
+  'General Municipal Department',
+];
+
 export default function OfficerDashboard({
   user,
   onOpenAuth,
@@ -33,6 +65,7 @@ export default function OfficerDashboard({
   const [startingId, setStartingId] = useState(null);
   const [assigningComplaint, setAssigningComplaint] = useState(null);
   const [resolvingComplaint, setResolvingComplaint] = useState(null);
+  const [verifyOverrides, setVerifyOverrides] = useState({});
   const [streetViewById, setStreetViewById] = useState({});
   const [streetViewLoadingId, setStreetViewLoadingId] = useState(null);
 
@@ -117,7 +150,15 @@ export default function OfficerDashboard({
     setActionFeedback(null);
     setError(null);
     try {
-      const updated = await verifyComplaint(complaintId);
+      const override = verifyOverrides[complaintId] || {};
+      const payload = {};
+      if (typeof override.category === 'string' && override.category.trim()) {
+        payload.category = override.category.trim();
+      }
+      if (typeof override.department === 'string' && override.department.trim()) {
+        payload.department = override.department.trim();
+      }
+      const updated = await verifyComplaint(complaintId, payload);
       setActionFeedback({
         type: 'success',
         message: `Complaint #${complaintId.slice(-6)} verified successfully.`,
@@ -585,9 +626,8 @@ export default function OfficerDashboard({
                             <p className="admin-muted" style={{ margin: '0 0 8px' }}>
                               Availability:{' '}
                               <span
-                                className={`sv-status-badge sv-status-${
-                                  sv.available ? 'available' : 'unavailable'
-                                }`}
+                                className={`sv-status-badge sv-status-${sv.available ? 'available' : 'unavailable'
+                                  }`}
                               >
                                 {sv.available ? 'Available' : sv.status || 'Unavailable'}
                               </span>
@@ -641,16 +681,68 @@ export default function OfficerDashboard({
                     </div>
 
                     <div className="officer-actions-bar">
-                      <div className="action-buttons-group">
+                      <div className="action-buttons-group" style={{ flexWrap: 'wrap' }}>
                         {item.status === 'Reported' && (
-                          <button
-                            type="button"
-                            className="btn-teal"
-                            onClick={() => handleVerify(item._id)}
-                            disabled={isVerifying}
-                          >
-                            {isVerifying ? 'Verifying...' : 'Verify Incident'}
-                          </button>
+                          <>
+                            <select
+                              className="filter-select"
+                              aria-label="Verify or correct complaint category"
+                              value={verifyOverrides[item._id]?.category ?? item.category ?? ''}
+                              disabled={isVerifying}
+                              onChange={(e) => {
+                                const nextCategory = e.target.value;
+                                const mappedDept = VERIFY_CATEGORY_TO_DEPT[nextCategory];
+                                setVerifyOverrides((prev) => ({
+                                  ...prev,
+                                  [item._id]: {
+                                    ...prev[item._id],
+                                    category: nextCategory,
+                                    ...(mappedDept ? { department: mappedDept } : {}),
+                                  },
+                                }));
+                              }}
+                            >
+                              <option value="">Keep Category ({item.category || 'Uncategorized'})</option>
+                              {VERIFY_CATEGORY_OPTIONS.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              className="filter-select"
+                              aria-label="Verify or correct department"
+                              value={verifyOverrides[item._id]?.department ?? item.department ?? ''}
+                              disabled={isVerifying}
+                              onChange={(e) => {
+                                const nextDept = e.target.value;
+                                setVerifyOverrides((prev) => ({
+                                  ...prev,
+                                  [item._id]: {
+                                    ...prev[item._id],
+                                    department: nextDept,
+                                  },
+                                }));
+                              }}
+                            >
+                              <option value="">Keep Dept ({item.department || 'General Municipal Department'})</option>
+                              {VERIFY_DEPARTMENT_OPTIONS.map((dept) => (
+                                <option key={dept} value={dept}>
+                                  {dept}
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              className="btn-teal"
+                              onClick={() => handleVerify(item._id)}
+                              disabled={isVerifying}
+                            >
+                              {isVerifying ? 'Verifying...' : 'Verify Incident'}
+                            </button>
+                          </>
                         )}
 
                         {item.status === 'Verified' && (

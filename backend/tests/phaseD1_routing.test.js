@@ -262,7 +262,7 @@ describe('Phase D1: Department, Ward and Zone Routing', () => {
       assert.equal(res.data.complaint.department, 'Electrical Department');
       assert.equal(res.data.complaint.ward, 'Unassigned');
       assert.equal(res.data.complaint.zone, 'Unassigned');
-      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Garbage & Solid Waste');
+      assert.equal(res.data.complaint.aiDetection.suggestedCategory, 'Garbage');
     });
 
     it('saves complaint normally even if routingService.routeComplaint throws', async () => {

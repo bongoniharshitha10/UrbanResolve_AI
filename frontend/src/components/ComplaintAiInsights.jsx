@@ -108,6 +108,12 @@ export default function ComplaintAiInsights({ complaint, role = 'citizen' }) {
             {hasDetection ? 'Issue Detected' : 'No Issue Detected'}
           </span>
 
+          {ai.needsManualVerification && (
+            <span className="ai-status-pill ai-status-unavailable">
+              Needs Manual Verification
+            </span>
+          )}
+
           {hasDetection && severityKey && (
             <span className={`severity-pill severity-${severityKey}`}>
               Severity: {aiSeverity}

@@ -6,10 +6,10 @@ const aiService = require('../services/aiService');
 const cloudinaryService = require('../config/cloudinary');
 const routingService = require('../services/routingService');
 const Complaint = require('../models/Complaint');
-const { createComplaint } = require('../controllers/complaintController');
+const { createComplaint, verifyComplaint } = require('../controllers/complaintController');
 
-function createMockReqRes({ user, body = {}, file } = {}) {
-  const req = { user, body, file };
+function createMockReqRes({ user, params = {}, body = {}, file } = {}) {
+  const req = { user, params, body, file };
   const res = {
     statusCode: 200,
     body: null,
@@ -46,20 +46,24 @@ describe('AI Detection Reliability Audit', () => {
     routingService.resolveAreaName = originalResolveAreaName;
   });
 
-  it('maps all six civic classes (including case/whitespace variants) to backend categories', () => {
+  it('maps all six civic classes (including case/whitespace variants) to canonical categories and departments', () => {
     const expected = {
-      pothole: 'Roads & Footpaths',
-      road_damage: 'Roads & Footpaths',
-      garbage: 'Garbage & Solid Waste',
-      water_leakage: 'Drainage & Water Supply',
-      drainage_issue: 'Drainage & Water Supply',
-      broken_streetlight: 'Street Lighting',
+      pothole: { category: 'Road Damage', department: 'Roads / Public Works Department' },
+      road_damage: { category: 'Road Damage', department: 'Roads / Public Works Department' },
+      garbage: { category: 'Garbage', department: 'Sanitation Department' },
+      water_leakage: { category: 'Water Leakage', department: 'Water Supply Department' },
+      broken_streetlight: { category: 'Streetlight', department: 'Electrical Department' },
+      drainage_issue: { category: 'Drainage', department: 'Drainage Maintenance Department' },
     };
 
-    for (const [cls, cat] of Object.entries(expected)) {
-      assert.equal(aiService.mapCivicClassToCategory(cls), cat);
-      assert.equal(aiService.mapCivicClassToCategory(` ${cls.toUpperCase()} `), cat);
-      assert.equal(aiService.mapCivicClassToCategory(cls.replace('_', ' ')), cat);
+    for (const [cls, info] of Object.entries(expected)) {
+      assert.equal(aiService.mapCivicClassToCategory(cls), info.category);
+      assert.equal(aiService.mapCivicClassToCategory(` ${cls.toUpperCase()} `), info.category);
+      assert.equal(aiService.mapCivicClassToCategory(cls.replace('_', ' ')), info.category);
+      const routed = routingService.resolveAiRouting(cls, 0.75);
+      assert.equal(routed.category, info.category);
+      assert.equal(routed.department, info.department);
+      assert.equal(routed.isLowConfidence, false);
     }
 
     assert.equal(aiService.mapCivicClassToCategory('car'), null);
@@ -86,7 +90,8 @@ describe('AI Detection Reliability Audit', () => {
       }),
     });
     assert.equal(detected.status, 'issue_detected');
-    assert.equal(detected.mappedCategory, 'Roads & Footpaths');
+    assert.equal(detected.mappedCategory, 'Road Damage');
+    assert.equal(detected.mappedDepartment, 'Roads / Public Works Department');
 
     const empty = await aiService.detectCivicIssue(buf, {
       fetchImpl: async () => ({
@@ -194,7 +199,7 @@ describe('AI Detection Reliability Audit', () => {
     assert.equal(callDetected.res.statusCode, 201);
     assert.equal(callDetected.res.body.complaint.category, 'Other');
     assert.equal(callDetected.res.body.complaint.aiAnalysisStatus, 'issue_detected');
-    assert.equal(callDetected.res.body.complaint.aiDetection.suggestedCategory, 'Roads & Footpaths');
+    assert.equal(callDetected.res.body.complaint.aiDetection.suggestedCategory, 'Road Damage');
 
     // 2. Unsupported model: aiAnalysisStatus='unsupported_model', aiDetection omitted
     aiService.detectCivicIssue = async () => ({
@@ -220,5 +225,105 @@ describe('AI Detection Reliability Audit', () => {
     assert.equal(callUnavailable.res.body.complaint.aiAnalysisStatus, 'unavailable');
     assert.equal(callUnavailable.res.body.complaint.aiDetection?.supportsCivicDetection, undefined);
     assert.equal(callUnavailable.res.body.complaint.aiDetection?.primaryIssue, undefined);
+  });
+
+  it('derives category and department from AI when omitted, flags low confidence, and lets officer correct on verify', async () => {
+    const citizenId = new mongoose.Types.ObjectId().toString();
+    const officerId = new mongoose.Types.ObjectId().toString();
+    const emptyQueryResult = Promise.resolve([]);
+    emptyQueryResult.select = () => emptyQueryResult;
+    emptyQueryResult.limit = () => emptyQueryResult;
+    Complaint.find = () => emptyQueryResult;
+    Complaint.findOne = () => Promise.resolve(null);
+    Complaint.prototype.save = async function () {
+      return this;
+    };
+    cloudinaryService.deleteCloudinaryImage = async () => ({ result: 'ok' });
+    cloudinaryService.uploadComplaintImage = async () => ({
+      secureUrl: 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg',
+      publicId: 'sample',
+      format: 'jpg',
+      width: 640,
+      height: 480,
+      bytes: 1234,
+    });
+    routingService.resolveDepartmentAsync = async (cat) => routingService.resolveDepartment(cat);
+    routingService.resolveAreaName = async () => 'LB Nagar';
+
+    const omittedCatReq = {
+      user: { userId: citizenId, role: 'citizen' },
+      body: {
+        description: 'Overflowing drain and garbage near street corner',
+        latitude: '17.3226',
+        longitude: '78.5627',
+      },
+      file: {
+        buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+        mimetype: 'image/jpeg',
+        originalname: 'drain.jpg',
+      },
+    };
+
+    // Low-confidence drainage_issue (47.5%) -> Drainage / Drainage Maintenance Department + flagged
+    aiService.detectCivicIssue = async () => ({
+      available: true,
+      supportsCivicDetection: true,
+      status: 'issue_detected',
+      primaryIssue: 'drainage_issue',
+      mappedCategory: 'Drainage',
+      mappedDepartment: 'Drainage Maintenance Department',
+      isLowConfidence: true,
+      confidence: 0.475,
+      aiSeverity: 'Medium',
+      severityScore: 3.8,
+      severityExplanation: 'Advisory severity Medium',
+      detections: [{ className: 'drainage_issue', confidence: 0.475, bbox: [10, 10, 120, 120] }],
+      modelVersion: 'urbanresolve_yolov8n_best.pt',
+    });
+
+    const lowConfCall = createMockReqRes(omittedCatReq);
+    await createComplaint(lowConfCall.req, lowConfCall.res);
+    assert.equal(lowConfCall.res.statusCode, 201);
+    const createdDoc = lowConfCall.res.body.complaint;
+    assert.equal(createdDoc.category, 'Drainage');
+    assert.equal(createdDoc.department, 'Drainage Maintenance Department');
+    assert.equal(createdDoc.aiDetection.isLowConfidence, true);
+    assert.equal(createdDoc.aiDetection.needsManualVerification, true);
+
+    // No detection -> neutral fallback (category undefined, General Municipal Department)
+    aiService.detectCivicIssue = async () => ({
+      available: true,
+      supportsCivicDetection: true,
+      status: 'no_issue_detected',
+      primaryIssue: null,
+      mappedCategory: null,
+      detections: [],
+      modelVersion: 'urbanresolve_yolov8n_best.pt',
+    });
+    const noDetCall = createMockReqRes(omittedCatReq);
+    await createComplaint(noDetCall.req, noDetCall.res);
+    assert.equal(noDetCall.res.statusCode, 201);
+    assert.equal(noDetCall.res.body.complaint.category, undefined);
+    assert.equal(noDetCall.res.body.complaint.department, 'General Municipal Department');
+    assert.equal(noDetCall.res.body.complaint.aiDetection.needsManualVerification, true);
+
+    // Officer corrects category to Garbage during verifyComplaint -> re-routes to Sanitation Department
+    const originalFindById = Complaint.findById;
+    Complaint.findById = () => Promise.resolve(createdDoc);
+    try {
+      const verifyCall = createMockReqRes({
+        user: { userId: officerId, role: 'officer' },
+        params: { id: createdDoc._id.toString() },
+        body: { category: 'Garbage' },
+      });
+      await verifyComplaint(verifyCall.req, verifyCall.res);
+      assert.equal(verifyCall.res.statusCode, 200);
+      assert.equal(createdDoc.status, 'Verified');
+      assert.equal(createdDoc.category, 'Garbage');
+      assert.equal(createdDoc.department, 'Sanitation Department');
+      assert.equal(createdDoc.aiDetection.needsManualVerification, false);
+    } finally {
+      Complaint.findById = originalFindById;
+    }
   });
 });

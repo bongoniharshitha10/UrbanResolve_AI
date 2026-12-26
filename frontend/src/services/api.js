@@ -261,9 +261,14 @@ export async function getOfficerQueue() {
  * Access: Private (Officer only)
  * @param {string} id - Complaint ObjectId
  */
-export async function verifyComplaint(id) {
+export async function verifyComplaint(id, payload = {}) {
+  const hasPayload =
+    payload &&
+    typeof payload === 'object' &&
+    (typeof payload.category === 'string' || typeof payload.department === 'string');
   return request(`/complaints/${id}/verify`, {
     method: 'POST',
+    ...(hasPayload ? { body: JSON.stringify(payload) } : {}),
   });
 }
 
